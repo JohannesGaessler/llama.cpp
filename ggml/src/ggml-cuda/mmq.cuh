@@ -171,9 +171,9 @@ static constexpr __device__ ggml_cuda_mmq_util_funcs ggml_cuda_mmq_get_util_func
                     ggml_cuda_mmq_vec_dot_q8_0_q8_1_dp4a<type, J, fallback>);
             case GGML_TYPE_Q4_0:
                 return ggml_cuda_mmq_util_funcs(
-                    VDR_Q4_0_Q8_1_MMQ,
+                    VDR_Q8_0_Q8_1_MMQ,
                     ggml_cuda_mmq_load_tiles_q4_0<type, J, fallback>,
-                    ggml_cuda_mmq_vec_dot_q4_0_q8_1_dp4a<type, J, fallback>);
+                    ggml_cuda_mmq_vec_dot_q8_0_q8_1_dp4a<type, J, fallback>);
             case GGML_TYPE_Q4_1:
                 return ggml_cuda_mmq_util_funcs(
                     VDR_Q4_1_Q8_1_MMQ,
@@ -319,7 +319,7 @@ static constexpr __device__ ggml_cuda_mmq_util_funcs ggml_cuda_mmq_get_util_func
             return ggml_cuda_mmq_util_funcs(
                 -1,
                 ggml_cuda_mmq_load_tiles_q4_0<type, J, fallback>,
-                ggml_cuda_mmq_vec_dot_q8_0_q8_1_mma<type, J, fallback, MMQ_Q8_1_DS_LAYOUT_DS4>);
+                ggml_cuda_mmq_vec_dot_q8_0_q8_1_mma<type, J, fallback, MMQ_Q8_1_DS_LAYOUT_D4>);
         case GGML_TYPE_Q4_1:
             return ggml_cuda_mmq_util_funcs(
                 -1,
@@ -495,17 +495,30 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
 
     constexpr int sz = sizeof(block_q8_1_mmq) / sizeof(int);
 
+    auto load_y = [&](const int * __restrict__ y0) {
+        constexpr int ne4  = J*MMQ_TILE_Y_K;
+        constexpr int ne8  = ne4 - ne4 % (nwarps*warp_size*2);
+        constexpr int ne16 = ne8 - ne8 % (nwarps*warp_size*4);
+#pragma unroll
+        for (int l00 = 0; l00 < ne16; l00 += nwarps*warp_size*4) {
+            const int l0 = l00 + threadIdx.y*(warp_size*4) + threadIdx.x*(4);
+            ggml_cuda_memcpy_1<4*sizeof(int)>(tile_y + l0, y0 + l0);
+        }
+#pragma unroll
+        for (int l00 = ne16; l00 < ne8; l00 += nwarps*warp_size*2) {
+            const int l0 = l00 + threadIdx.y*(warp_size*2) + threadIdx.x*(2);
+            ggml_cuda_memcpy_1<2*sizeof(int)>(tile_y + l0, y0 + l0);
+        }
+#pragma unroll
+        for (int l00 = ne8; l00 < ne4; l00 += nwarps*warp_size*1) {
+            const int l0 = l00 + threadIdx.y*(warp_size*1) + threadIdx.x*(1);
+            ggml_cuda_memcpy_1<1*sizeof(int)>(tile_y + l0, y0 + l0);
+        }
+    };
+
     for (int kb0 = kb0_start; kb0 < kb0_stop; kb0 += blocks_per_iter) {
         load_tiles(x, x_gate, tile_x, offset_x + kb0, tile_x_i_max, stride_row_x);
-        {
-            const int * by0 = y + ncols_y * (kb0 * qk / ne_block) * sz;
-#pragma unroll
-            for (int l0 = 0; l0 < J * MMQ_TILE_Y_K; l0 += nwarps * warp_size) {
-                int l = l0 + threadIdx.y*warp_size + threadIdx.x;
-
-                tile_y[l] = by0[l];
-            }
-        }
+        load_y(y + ncols_y * (kb0 * qk / ne_block) * sz);
 
         __syncthreads();
 
@@ -513,15 +526,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
 
         __syncthreads();
 
-        {
-            const int * by0 = y + ncols_y * ((kb0 * qk / ne_block) * sz + sz);
-#pragma unroll
-            for (int l0 = 0; l0 < J * MMQ_TILE_Y_K; l0 += nwarps * warp_size) {
-                int l = l0 + threadIdx.y*warp_size + threadIdx.x;
-
-                tile_y[l] = by0[l];
-            }
-        }
+        load_y(y + ncols_y * ((kb0 * qk / ne_block) * sz + sz));
 
         __syncthreads();
 

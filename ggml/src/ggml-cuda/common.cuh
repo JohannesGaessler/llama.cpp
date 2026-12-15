@@ -242,6 +242,9 @@ static constexpr __device__ int ggml_cuda_get_physical_warp_size() {
 }
 
 // Maximum number of bytes that can be copied in a single instruction.
+#define GGML_CUDA_MAX_CPY_BYTES 16
+
+// FIXME these values are based on a misconception and should be phased out
 static constexpr __device__ int ggml_cuda_get_max_cpy_bytes() {
 #if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
     return 16;
