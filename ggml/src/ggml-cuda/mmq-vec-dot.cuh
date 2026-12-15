@@ -114,87 +114,91 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     constexpr int nwarps    = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
     constexpr int I         = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
 
-    const int * y_qs = (const int *) y + 4;
+    constexpr tile_x_sizes txs = mmq_get_dp4a_tile_x_sizes(GGML_TYPE_Q8_0, I);
+    const int   * x_qs = (const int   *) x;
+    const float * x_df = (const float *) x_qs + txs.qs;
+    const int   * y_qs = (const int   *) y + 4;
+    const float * y_df = (const float *) y;
 
-    if constexpr (type == GGML_TYPE_Q8_0) {
-        constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
+// #pragma unroll
+    for (int k01 = 0; k01 < MMQ_TILE_NE_K; k01 += VDR_Q8_0_Q8_1_MMQ) {
+        const int k0 = k00 + k01;
 
-        const int   * x_qs = (const int   *) x;
-        const float * x_df = (const float *) x_qs + 2*MMQ_TILE_NE_K;
-        const float * y_df = (const float *) y;
-
-        float x_df_reg[I/warp_size][MMQ_TILE_NE_K/QI8_0];
-#pragma unroll
-        for (int i0 = 0; i0 < I; i0 += warp_size) {
-            const int i = i0 + threadIdx.x;
-
-            ggml_cuda_memcpy_1<sizeof(x_df_reg[0])>(x_df_reg[i0/warp_size], x_df + i*sram_stride + k00/QI8_0);
-        }
-
-        float y_df_reg[J/nwarps][MMQ_TILE_NE_K/QI8_1];
 #pragma unroll
         for (int j0 = 0; j0 < J; j0 += nwarps) {
             const int j = j0 + threadIdx.y;
 
-            ggml_cuda_memcpy_1<sizeof(y_df_reg[0])>(y_df_reg[j0/nwarps], y_df + j*MMQ_TILE_Y_K);
-        }
-
-// #pragma unroll
-        for (int k01 = 0; k01 < MMQ_TILE_NE_K; k01 += VDR_Q8_0_Q8_1_MMQ) {
-            int x_qs_k[I/warp_size][VDR_Q8_0_Q8_1_MMQ];
 #pragma unroll
             for (int i0 = 0; i0 < I; i0 += warp_size) {
                 const int i = i0 + threadIdx.x;
 
-#pragma unroll
-                for (int k02 = 0; k02 < VDR_Q8_0_Q8_1_MMQ; k02 += GGML_CUDA_MAX_CPY_BYTES/sizeof(int)) {
-                    const int k0 = k00 + k01 + k02;
-
-                    ggml_cuda_memcpy_1<GGML_CUDA_MAX_CPY_BYTES>(x_qs_k[i0/warp_size] + k02, x_qs + i*sram_stride + k0);
-                }
-            }
-
-#pragma unroll
-            for (int j0 = 0; j0 < J; j0 += nwarps) {
-                const int j = j0 + threadIdx.y;
-
-                int y_qs_kj[VDR_Q8_0_Q8_1_MMQ];
-#pragma unroll
-                for (int k02 = 0; k02 < VDR_Q8_0_Q8_1_MMQ; k02 += GGML_CUDA_MAX_CPY_BYTES/sizeof(int)) {
-                    const int k0 = k01 + k02;
-
-                    ggml_cuda_memcpy_1<GGML_CUDA_MAX_CPY_BYTES>(y_qs_kj + k02, y_qs + j*MMQ_TILE_Y_K + k0);
-                }
-
-#pragma unroll
-                for (int i0 = 0; i0 < I; i0 += warp_size) {
-                    sum[j0/nwarps*I/warp_size + i0/warp_size] += vec_dot_q8_0_q8_1_impl<VDR_Q8_0_Q8_1_MMQ>
-                        (x_qs_k[i0/warp_size], y_qs_kj, x_df_reg[i0/warp_size][k01/QI8_0], y_df_reg[j0/nwarps][k01/QI8_1]);
-                }
+                sum[j0/nwarps*I/warp_size + i0/warp_size] += vec_dot_q8_0_q8_1_impl<VDR_Q8_0_Q8_1_MMQ>
+                    (&x_qs[i*(2*MMQ_TILE_NE_K + 1) + k0], &y_qs[j*MMQ_TILE_Y_K + k0 % MMQ_TILE_NE_K],
+                     x_df[i*(2*MMQ_TILE_NE_K/QI8_0) + i/(QI8_0/2) + k0/QI8_0], y_df[j*MMQ_TILE_Y_K + (k0/QI8_1) % (MMQ_TILE_NE_K/QI8_1)]);
             }
         }
-    } else {
-        constexpr tile_x_sizes txs = mmq_get_dp4a_tile_x_sizes(GGML_TYPE_Q8_0, I);
-        const int   * x_qs = (const int   *) x;
-        const float * x_df = (const float *) x_qs + txs.qs;
-        const float * y_df = (const float *) y;
+    }
+}
+
+template <ggml_type type, int J, bool fallback> static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q8_0_q8_1_dp4a_mma_layout(
+        const int * __restrict__ x, const int * __restrict__ y, float * __restrict__ sum, const int k00) {
+    constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
+
+    const int   * x_qs = (const int   *) x;
+    const float * x_df = (const float *) x_qs + 2*MMQ_TILE_NE_K;
+    const int   * y_qs = (const int   *) y + 4;
+    const float * y_df = (const float *) y;
+
+    float x_df_reg[I/warp_size][MMQ_TILE_NE_K/QI8_0];
+#pragma unroll
+    for (int i0 = 0; i0 < I; i0 += warp_size) {
+        const int i = i0 + threadIdx.x;
+
+        ggml_cuda_memcpy_1<sizeof(x_df_reg[0])>(x_df_reg[i0/warp_size], x_df + i*sram_stride + k00/QI8_0);
+    }
+
+    float y_df_reg[J/nwarps][MMQ_TILE_NE_K/QI8_1];
+#pragma unroll
+    for (int j0 = 0; j0 < J; j0 += nwarps) {
+        const int j = j0 + threadIdx.y;
+
+        ggml_cuda_memcpy_1<sizeof(y_df_reg[0])>(y_df_reg[j0/nwarps], y_df + j*MMQ_TILE_Y_K);
+    }
 
 // #pragma unroll
-        for (int k01 = 0; k01 < MMQ_TILE_NE_K; k01 += VDR_Q8_0_Q8_1_MMQ) {
-            const int k0 = k00 + k01;
+    for (int k01 = 0; k01 < MMQ_TILE_NE_K; k01 += VDR_Q8_0_Q8_1_MMQ) {
+        int x_qs_k[I/warp_size][VDR_Q8_0_Q8_1_MMQ];
+#pragma unroll
+        for (int i0 = 0; i0 < I; i0 += warp_size) {
+            const int i = i0 + threadIdx.x;
 
 #pragma unroll
-            for (int j0 = 0; j0 < J; j0 += nwarps) {
-                const int j = j0 + threadIdx.y;
+            for (int k02 = 0; k02 < VDR_Q8_0_Q8_1_MMQ; k02 += GGML_CUDA_MAX_CPY_BYTES/sizeof(int)) {
+                const int k0 = k00 + k01 + k02;
+
+                ggml_cuda_memcpy_1<GGML_CUDA_MAX_CPY_BYTES>(x_qs_k[i0/warp_size] + k02, x_qs + i*sram_stride + k0);
+            }
+        }
 
 #pragma unroll
-                for (int i0 = 0; i0 < I; i0 += warp_size) {
-                    const int i = i0 + threadIdx.x;
+        for (int j0 = 0; j0 < J; j0 += nwarps) {
+            const int j = j0 + threadIdx.y;
 
-                    sum[j0/nwarps*I/warp_size + i0/warp_size] += vec_dot_q8_0_q8_1_impl<VDR_Q8_0_Q8_1_MMQ>
-                        (&x_qs[i*(2*MMQ_TILE_NE_K + 1) + k0], &y_qs[j*MMQ_TILE_Y_K + k0 % MMQ_TILE_NE_K],
-                         x_df[i*(2*MMQ_TILE_NE_K/QI8_0) + i/(QI8_0/2) + k0/QI8_0], y_df[j*MMQ_TILE_Y_K + (k0/QI8_1) % (MMQ_TILE_NE_K/QI8_1)]);
-                }
+            int y_qs_kj[VDR_Q8_0_Q8_1_MMQ];
+#pragma unroll
+            for (int k02 = 0; k02 < VDR_Q8_0_Q8_1_MMQ; k02 += GGML_CUDA_MAX_CPY_BYTES/sizeof(int)) {
+                const int k0 = k01 + k02;
+
+                ggml_cuda_memcpy_1<GGML_CUDA_MAX_CPY_BYTES>(y_qs_kj + k02, y_qs + j*MMQ_TILE_Y_K + k0);
+            }
+
+#pragma unroll
+            for (int i0 = 0; i0 < I; i0 += warp_size) {
+                sum[j0/nwarps*I/warp_size + i0/warp_size] += vec_dot_q8_0_q8_1_impl<VDR_Q8_0_Q8_1_MMQ>
+                    (x_qs_k[i0/warp_size], y_qs_kj, x_df_reg[i0/warp_size][k01/QI8_0], y_df_reg[j0/nwarps][k01/QI8_1]);
             }
         }
     }
