@@ -116,8 +116,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
     constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     constexpr int padding     = ggml_cuda_mmq_get_sram_padding();
-    constexpr int cpy_x       = padding == 1 ? 4 : 16;
-    constexpr int cpy_y       = padding == 1 ? 8 : 16;
+    constexpr int ne_cpy_x    = padding;
     const int   * x_qs = (const int   *) x;
     const float * x_df = (const float *) x_qs + 2*MMQ_TILE_NE_K + (padding == 4 ? (threadIdx.x / 8) % 4 : 0);
     const int   * y_qs = (const int   *) y + 4;
@@ -133,8 +132,8 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
             int u[VDR_Q8_0_Q8_1_MMQ];
 #pragma unroll
-            for (int k02 = 0; k02 < VDR_Q8_0_Q8_1_MMQ; k02 += cpy_x/sizeof(int)) {
-                ggml_cuda_memcpy_1<cpy_x>(u + k02, x_qs + i*sram_stride + k0 + k02);
+            for (int k02 = 0; k02 < VDR_Q8_0_Q8_1_MMQ; k02 += ne_cpy_x) {
+                ggml_cuda_memcpy_1<ne_cpy_x*sizeof(int)>(u + k02, x_qs + i*sram_stride + k0 + k02);
             }
             const float dA = x_df[i*sram_stride + k0/QI8_0];
 
@@ -146,10 +145,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 #pragma unroll
                 for (int k02 = 0; k02 < VDR_Q8_0_Q8_1_MMQ; k02 += 4) {
                     int v[4];
-#pragma unroll
-                    for (int k03 = 0; k03 < 4; k03 += cpy_y/sizeof(int)) {
-                        ggml_cuda_memcpy_1<cpy_y>(v + k03, y_qs + j*MMQ_TILE_Y_K + (k0 + k02 + k03) % MMQ_TILE_NE_K);
-                    }
+                    ggml_cuda_memcpy_1<16>(v, y_qs + j*MMQ_TILE_Y_K + (k0 + k02) % MMQ_TILE_NE_K);
 #pragma unroll
                     for (int l = 0; l < 4; ++l) {
                         sumi = ggml_cuda_dp4a(u[k02 + l], v[l], sumi);
