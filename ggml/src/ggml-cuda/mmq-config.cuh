@@ -40,34 +40,31 @@ enum ggml_cuda_mmq_sram_layout {
     GGML_CUDA_MMQ_SRAM_LAYOUT_NVFP4, // Generic NVFP4
 };
 
-static constexpr __host__ __device__ int ggml_cuda_mmq_get_sram_stride(ggml_cuda_mmq_sram_layout sram_layout) {
+static constexpr __host__ __device__ int ggml_cuda_mmq_get_sram_stride_base(ggml_cuda_mmq_sram_layout sram_layout) {
     switch (sram_layout) {
         case GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0:
-            return 2*MMQ_TILE_NE_K + 2*MMQ_TILE_NE_K/QI8_0 + 4;
+            return 2*MMQ_TILE_NE_K + 2*MMQ_TILE_NE_K/QI8_0;
         case GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_1:
-            return 2*MMQ_TILE_NE_K + 2*MMQ_TILE_NE_K/QI8_1 + 4;
+            return 2*MMQ_TILE_NE_K + 2*MMQ_TILE_NE_K/QI8_1;
         case GGML_CUDA_MMQ_SRAM_LAYOUT_Q2_K:
-            return 2*MMQ_TILE_NE_K + MMQ_TILE_NE_K         + 4;
+            return 2*MMQ_TILE_NE_K + MMQ_TILE_NE_K;
         case GGML_CUDA_MMQ_SRAM_LAYOUT_Q3_K:
-            return 2*MMQ_TILE_NE_K + MMQ_TILE_NE_K/2       + 4;
+            return 2*MMQ_TILE_NE_K + MMQ_TILE_NE_K/2;
         case GGML_CUDA_MMQ_SRAM_LAYOUT_Q6_K:
-            return 2*MMQ_TILE_NE_K + MMQ_TILE_NE_K/QI6_K   + MMQ_TILE_NE_K/8 + 7;
+            return 2*MMQ_TILE_NE_K + MMQ_TILE_NE_K/QI6_K   + MMQ_TILE_NE_K/8;
         case GGML_CUDA_MMQ_SRAM_LAYOUT_FP4:
-            return 2*MMQ_TILE_NE_K + 8                     + 4;
+            return 2*MMQ_TILE_NE_K + 8;
         case GGML_CUDA_MMQ_SRAM_LAYOUT_NVFP4:
-            return 2*MMQ_TILE_NE_K + MMQ_TILE_NE_K/2       + 4;
+            return 2*MMQ_TILE_NE_K + MMQ_TILE_NE_K/2;
         default:
             return -1;
     }
 }
 
-static_assert(ggml_cuda_mmq_get_sram_stride(GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0)  % 8 == 4, "Wrong padding.");
-static_assert(ggml_cuda_mmq_get_sram_stride(GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_1)  % 8 == 4, "Wrong padding.");
-static_assert(ggml_cuda_mmq_get_sram_stride(GGML_CUDA_MMQ_SRAM_LAYOUT_Q2_K)  % 8 == 4, "Wrong padding.");
-static_assert(ggml_cuda_mmq_get_sram_stride(GGML_CUDA_MMQ_SRAM_LAYOUT_Q3_K)  % 8 == 4, "Wrong padding.");
-static_assert(ggml_cuda_mmq_get_sram_stride(GGML_CUDA_MMQ_SRAM_LAYOUT_Q6_K)  % 8 == 4, "Wrong padding.");
-static_assert(ggml_cuda_mmq_get_sram_stride(GGML_CUDA_MMQ_SRAM_LAYOUT_FP4)   % 8 == 4, "Wrong padding.");
-static_assert(ggml_cuda_mmq_get_sram_stride(GGML_CUDA_MMQ_SRAM_LAYOUT_NVFP4) % 8 == 4, "Wrong padding.");
+static constexpr __host__ __device__ int ggml_cuda_mmq_get_sram_stride(ggml_cuda_mmq_sram_layout sram_layout) {
+    constexpr int padding = 4;
+    return ((ggml_cuda_mmq_get_sram_stride_base(sram_layout) + padding - 1) / (2*padding)) * (2*padding) + padding;
+}
 
 static_assert(ggml_cuda_mmq_get_sram_stride(GGML_CUDA_MMQ_SRAM_LAYOUT_FP4) == ggml_cuda_mmq_get_sram_stride(GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_1), "Wrong tile size for MXFP4");
 
