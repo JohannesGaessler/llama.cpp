@@ -114,7 +114,8 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const block_q1_0 * bxi = (const block_q1_0 *) x + kbx0 + i*stride + scale_block;
 
-        x_df[i*sram_stride + ksx] = bxi->d;
+        constexpr bool use_mma = ggml_cuda_mmq_get_config(type, J, fallback, GGML_PREC_Q8).use_mma();
+        x_df[i*sram_stride + ksx + (use_mma ? 0 : (i/8)%4)] = bxi->d;
     }
 }
 
@@ -190,7 +191,8 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const block_q2_0 * bxi = (const block_q2_0 *) x + kbx0 + i*stride + scale_block;
 
-        x_df[i*sram_stride + ksx] = bxi->d;
+        constexpr bool use_mma = ggml_cuda_mmq_get_config(type, J, fallback, GGML_PREC_Q8).use_mma();
+        x_df[i*sram_stride + ksx + (use_mma ? 0 : (i/8)%4)] = bxi->d;
     }
 }
 
@@ -387,7 +389,8 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const block_q5_0 * bxi = (const block_q5_0 *) x + kbx0 + i*stride + kbxd;
 
-        x_df[i*sram_stride + kbxd] = bxi->d;
+        constexpr bool use_mma = ggml_cuda_mmq_get_config(type, J, fallback, GGML_PREC_Q8).use_mma();
+        x_df[i*sram_stride + kbxd + (use_mma ? 0 : (i/8)%4)] = bxi->d;
     }
 }
 
@@ -516,7 +519,8 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
 
         const block_q8_0 * bxi = ggml_cuda_mmq_x_row<block_q8_0, has_fusion>(x, x_gate, kbx0, i, stride) + kbxd;
 
-        x_df[i*sram_stride + kbxd] = bxi->d;
+        constexpr bool use_mma = ggml_cuda_mmq_get_config(type, J, fallback, GGML_PREC_Q8).use_mma();
+        x_df[i*sram_stride + kbxd + (use_mma ? 0 : (i/8)%4)] = bxi->d;
     }
 }
 
@@ -1118,7 +1122,8 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const int ls = aux32 >> 27 | 1; // (scale * 2 + 1)
         const float d = bxi->d;
-        x_df[i*sram_stride + kqsx] = d * ls / 8; // (d * scale + d / 2) / 4
+        constexpr bool use_mma = ggml_cuda_mmq_get_config(type, J, fallback, GGML_PREC_Q8).use_mma();
+        x_df[i*sram_stride + kqsx + (use_mma ? 0 : (i/8)%4)] = d * ls / 8; // (d * scale + d / 2) / 4
     }
 }
 
@@ -1306,7 +1311,8 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const int ls = aux32 >> 28;
         const float d = bxi->d;
-        x_df[i*sram_stride + kqsx] = (ls*d + d/2)/2;
+        constexpr bool use_mma = ggml_cuda_mmq_get_config(type, J, fallback, GGML_PREC_Q8).use_mma();
+        x_df[i*sram_stride + kqsx + (use_mma ? 0 : (i/8)%4)] = (ls*d + d/2)/2;
     }
 }
 
@@ -1362,7 +1368,8 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const int ls = 1 + 2*((bxi->scales[kqsx/2] >> (((2*kqsx) << 1) & 0x04)) & 0x0F);
         const float d = bxi->d;
-        x_df[i*sram_stride + kqsx] = ls*d;
+        constexpr bool use_mma = ggml_cuda_mmq_get_config(type, J, fallback, GGML_PREC_Q8).use_mma();
+        x_df[i*sram_stride + kqsx + (use_mma ? 0 : (i/8)%4)] = ls*d;
     }
 }
 
@@ -1414,7 +1421,8 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
         const int ls = ((bxi->scales_l[(threadIdx.x % 8)/2] >> (4*(threadIdx.x % 2))) & 0x0F)
             | (((bxi->scales_h >> (2*(threadIdx.x % 8))) & 0x03) << 4);
 
-        x_df[i*sram_stride + threadIdx.x % 8] = d * (ls - 32);
+        constexpr bool use_mma = ggml_cuda_mmq_get_config(type, J, fallback, GGML_PREC_Q8).use_mma();
+        x_df[i*sram_stride + threadIdx.x % 8 + (use_mma ? 0 : (i/8)%4)] = d * (ls - 32);
     }
 }
 
@@ -1468,7 +1476,8 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const block_iq4_nl * bxi = (const block_iq4_nl *) x + kbx0 + i*stride + kbxd;
 
-        x_df[i*sram_stride + kbxd] = __half2float(bxi->d);
+        constexpr bool use_mma = ggml_cuda_mmq_get_config(type, J, fallback, GGML_PREC_Q8).use_mma();
+        x_df[i*sram_stride + kbxd + (use_mma ? 0 : (i/8)%4)] = __half2float(bxi->d);
     }
 }
 
@@ -1524,7 +1533,8 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const block_mxfp4 * bxi = (const block_mxfp4 *) x + kbx0 + i*stride + kbxd;
 
-        x_df[i*sram_stride + kbxd] = ggml_cuda_e8m0_to_fp32(bxi->e)*0.5f;
+        constexpr bool use_mma = ggml_cuda_mmq_get_config(type, J, fallback, GGML_PREC_Q8).use_mma();
+        x_df[i*sram_stride + kbxd + (use_mma ? 0 : (i/8)%4)] = ggml_cuda_e8m0_to_fp32(bxi->e)*0.5f;
     }
 }
 

@@ -116,7 +116,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
     constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     const int   * x_qs = (const int   *) x;
-    const float * x_df = (const float *) x_qs + 2*MMQ_TILE_NE_K;
+    const float * x_df = (const float *) x_qs + 2*MMQ_TILE_NE_K + (threadIdx.x / 8) % 4;
     const int   * y_qs = (const int   *) y + 4;
     const float * y_df = (const float *) y;
 
