@@ -61,8 +61,19 @@ static constexpr __host__ __device__ int ggml_cuda_mmq_get_sram_stride_base(ggml
     }
 }
 
-static constexpr __host__ __device__ int ggml_cuda_mmq_get_sram_stride(ggml_cuda_mmq_sram_layout sram_layout) {
-    constexpr int padding = 4;
+static __host__ int ggml_cuda_mmq_get_sram_padding(const int cc) {
+    return GGML_CUDA_CC_IS_NVIDIA(cc) && ggml_cuda_highest_compiled_arch(cc) < GGML_CUDA_CC_VOLTA ? 1 : 4;
+}
+
+static constexpr __device__ int ggml_cuda_mmq_get_sram_padding() {
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && __CUDA_ARCH__ < GGML_CUDA_CC_VOLTA
+    return 1;
+#else
+    return 4;
+#endif // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && __CUDA_ARCH__ < GGML_CUDA_CC_VOLTA
+}
+
+static constexpr __host__ __device__ int ggml_cuda_mmq_get_sram_stride(ggml_cuda_mmq_sram_layout sram_layout, int padding = 4) {
     return ((ggml_cuda_mmq_get_sram_stride_base(sram_layout) + padding - 1) / (2*padding)) * (2*padding) + padding;
 }
 
@@ -308,11 +319,13 @@ static constexpr __device__ int ggml_cuda_mmq_get_fallback(ggml_type type, int J
 // ---------------------------------------------------------------------------------------------
 
 static __host__ int ggml_cuda_mmq_get_sram_stride(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1) {
-    return ggml_cuda_mmq_get_sram_stride(ggml_cuda_mmq_get_sram_layout(type, J, fallback, cc, prec_src1));
+    return ggml_cuda_mmq_get_sram_stride(
+        ggml_cuda_mmq_get_sram_layout(type, J, fallback, cc, prec_src1), ggml_cuda_mmq_get_sram_padding(cc));
 }
 
 static constexpr __device__ int ggml_cuda_mmq_get_sram_stride(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
-    return ggml_cuda_mmq_get_sram_stride(ggml_cuda_mmq_get_sram_layout(type, J, fallback, prec_src1));
+    return ggml_cuda_mmq_get_sram_stride(
+        ggml_cuda_mmq_get_sram_layout(type, J, fallback, prec_src1), ggml_cuda_mmq_get_sram_padding());
 }
 
 static constexpr __device__ int ggml_cuda_mmq_get_rows_per_warp(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
@@ -361,7 +374,7 @@ static constexpr __host__ __device__ tile_x_sizes mmq_get_dp4a_tile_x_sizes(ggml
 // FIXME temporary until all combinations of data types and GPUs can use the MMA data layout
 static __host__ int ggml_cuda_mmq_get_nbytes_shared_x(const ggml_cuda_mmq_config & config, const int cc) {
     if (config.use_mma_data_layout(cc)) {
-        return config.I * ggml_cuda_mmq_get_sram_stride(config.sram_layout) * 4;
+        return config.I * ggml_cuda_mmq_get_sram_stride(config.sram_layout, ggml_cuda_mmq_get_sram_padding(cc)) * 4;
     }
     const tile_x_sizes txs = mmq_get_dp4a_tile_x_sizes(config.type, config.I);
     return (txs.qs + txs.dm + txs.sc) * 4;
