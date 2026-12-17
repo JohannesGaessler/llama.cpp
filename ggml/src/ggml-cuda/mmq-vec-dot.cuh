@@ -132,10 +132,18 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
                 const int i = i0 + threadIdx.x;
 
                 if constexpr (padding == 1) {
-                    const int k0 = k00 + k01;
-                    sum[j0/nwarps*I/warp_size + i0/warp_size] += vec_dot_q8_0_q8_1_impl<float, VDR_Q8_0_Q8_1_MMQ>
-                        (&x_qs[i*sram_stride + k0], &y_qs[j*MMQ_TILE_Y_K + k0 % MMQ_TILE_NE_K],
-                         x_df[i*sram_stride + k0/QI8_0], y_df[j*MMQ_TILE_Y_K + (k0/QI8_1) % (MMQ_TILE_NE_K/QI8_1)]);
+                    int sumi = 0;
+                #pragma unroll
+                    for (int k2 = 0; k2 < VDR_Q8_0_Q8_1_MMQ; ++k2) {
+                        sumi = ggml_cuda_dp4a(
+                            x_qs[i*sram_stride  +  k00 + k01 + k2],
+                            y_qs[j*MMQ_TILE_Y_K + (k00 + k01 + k2) % MMQ_TILE_NE_K],
+                            sumi);
+                    }
+
+                    sum[j0/nwarps*I/warp_size + i0/warp_size] += sumi
+                        * x_df[i*sram_stride  +  (k00 + k01)/QI8_0]
+                        * y_df[j*MMQ_TILE_Y_K + ((k00 + k01)/QI8_1) % (MMQ_TILE_NE_K/QI8_1)];
                 } else {
                     int sumi = 0;
 #pragma unroll
