@@ -36,8 +36,9 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
                 static_assert(VDR_Q4_0_Q8_1_MMQ == 4, "bad VDR_Q4_0_Q8_1_MMQ");
 
+                int sumi = 0;
+
                 if constexpr (padding == 1) {
-                    int sumi = 0;
 #pragma unroll
                     for (int k2 = 0; k2 < VDR_Q4_0_Q8_1_MMQ; ++k2) {
                         const int v = x_qs[i*sram_stride + k0/QR4_0 + k2];
@@ -46,9 +47,6 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
                         sumi = ggml_cuda_dp4a(vi0, y_qs[j*MMQ_TILE_Y_K + kyqs + k2],         sumi);
                         sumi = ggml_cuda_dp4a(vi1, y_qs[j*MMQ_TILE_Y_K + kyqs + QI4_0 + k2], sumi);
                     }
-
-                    const float2 ds8f = __half22float2(y_ds[j*MMQ_TILE_Y_K + k01/QI8_1]);
-                    sum[j0/nwarps*I/warp_size + i0/warp_size] += x_df[i*sram_stride + k0/(QR4_0*QI4_0)] * (sumi * ds8f.x - (8*VDR_Q4_0_Q8_1_MMQ/QI4_0) * ds8f.y);
                 } else {
                     int v[4];
                     int tmp0[4], tmp1[4];
@@ -56,13 +54,17 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
                     ggml_cuda_memcpy_1<16>(tmp0, &y_qs[j*MMQ_TILE_Y_K + kyqs]);
                     ggml_cuda_memcpy_1<16>(tmp1, &y_qs[j*MMQ_TILE_Y_K + kyqs + QI4_0]);
 
-                    int u[2*VDR_Q4_0_Q8_1_MMQ];
-                    u[0]=tmp0[0]; u[2]=tmp0[1]; u[4]=tmp0[2]; u[6]=tmp0[3];
-                    u[1]=tmp1[0]; u[3]=tmp1[1]; u[5]=tmp1[2]; u[7]=tmp1[3];
-
-                    sum[j0/nwarps*I/warp_size + i0/warp_size] += vec_dot_q4_0_q8_1_impl<VDR_Q4_0_Q8_1_MMQ>
-                        (v, u, x_df[i*sram_stride + k0/(QR4_0*QI4_0)], y_ds[j*MMQ_TILE_Y_K + k01/QI8_1]);
+#pragma unroll
+                    for (int l = 0; l < 4; ++l) {
+                        const int vi0 = (v[l] >> 0) & 0x0F0F0F0F;
+                        const int vi1 = (v[l] >> 4) & 0x0F0F0F0F;
+                        sumi = ggml_cuda_dp4a(vi0, tmp0[l], sumi);
+                        sumi = ggml_cuda_dp4a(vi1, tmp1[l], sumi);
+                    }
                 }
+
+                const float2 ds8f = __half22float2(y_ds[j*MMQ_TILE_Y_K + k01/QI8_1]);
+                sum[j0/nwarps*I/warp_size + i0/warp_size] += x_df[i*sram_stride + k0/(QR4_0*QI4_0)] * (sumi * ds8f.x - (8*VDR_Q4_0_Q8_1_MMQ/QI4_0) * ds8f.y);
             }
         }
     }
