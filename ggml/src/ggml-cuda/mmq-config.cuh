@@ -77,6 +77,9 @@ static constexpr __device__ int ggml_cuda_mmq_get_sram_padding() {
 }
 
 static constexpr __host__ __device__ int ggml_cuda_mmq_get_sram_stride(ggml_cuda_mmq_sram_layout sram_layout, int padding = 4) {
+    if (sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_0) {
+        padding = 1;
+    }
     return ((ggml_cuda_mmq_get_sram_stride_base(sram_layout) + padding - 1) / (2*padding)) * (2*padding) + padding;
 }
 
@@ -143,6 +146,9 @@ struct ggml_cuda_mmq_config {
         if (use_mma(cc)) {
             return true;
         }
+        if (GGML_CUDA_CC_IS_GCN(cc) && type == GGML_TYPE_Q4_0) {
+            return false;
+        }
         return use_mma_data_layout_dp4a();
     }
 
@@ -150,6 +156,11 @@ struct ggml_cuda_mmq_config {
         if (use_mma()) {
             return true;
         }
+#ifdef GCN
+        if (type == GGML_TYPE_Q4_0) {
+            return false;
+        }
+#endif // GCN
         return use_mma_data_layout_dp4a();
     }
 
