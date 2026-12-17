@@ -37,20 +37,23 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
                 static_assert(VDR_Q4_0_Q8_1_MMQ == 4, "bad VDR_Q4_0_Q8_1_MMQ");
 
-                int sumi = 0;
-
-                int v[4];
                 int tmp0[4], tmp1[4];
-#pragma unroll
-                for (int l = 0; l < 4; ++l) {
-                    v[l] = x_qs[i*sram_stride + k0/QR4_0 + l];
-                }
 #pragma unroll
                 for (int l0 = 0; l0 < 4 / mcpy_int; ++l0) {
                     ggml_cuda_memcpy_1<max_cpy>(tmp0 + l0 * mcpy_int, &y_qs[j*MMQ_TILE_Y_K + kyqs + l0 * mcpy_int]);
                     ggml_cuda_memcpy_1<max_cpy>(tmp1 + l0 * mcpy_int, &y_qs[j*MMQ_TILE_Y_K + kyqs + QI4_0 + l0 * mcpy_int]);
                 }
 
+                int v[4];
+#pragma unroll
+                for (int l = 0; l < 4; ++l) {
+                    v[l] = x_qs[i*sram_stride + k0/QR4_0 + l];
+                }
+
+                const float d4  = x_df[i*sram_stride + k0/(QR4_0*QI4_0)];
+                const half2 ds8 = y_ds[j*MMQ_TILE_Y_K + k01/QI8_1];
+
+                int sumi = 0;
 #pragma unroll
                 for (int l = 0; l < 4; ++l) {
                     const int vi0 = (v[l] >> 0) & 0x0F0F0F0F;
@@ -59,8 +62,8 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
                     sumi = ggml_cuda_dp4a(vi1, tmp1[l], sumi);
                 }
 
-                const float2 ds8f = __half22float2(y_ds[j*MMQ_TILE_Y_K + k01/QI8_1]);
-                sum[j0/nwarps*I/warp_size + i0/warp_size] += x_df[i*sram_stride + k0/(QR4_0*QI4_0)] * (sumi * ds8f.x - (8*VDR_Q4_0_Q8_1_MMQ/QI4_0) * ds8f.y);
+                const float2 ds8f = __half22float2(ds8);
+                sum[j0/nwarps*I/warp_size + i0/warp_size] += d4 * (sumi * ds8f.x - (8*VDR_Q4_0_Q8_1_MMQ/QI4_0) * ds8f.y);
             }
         }
     }
