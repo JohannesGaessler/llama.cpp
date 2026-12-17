@@ -31,6 +31,7 @@ struct tile_x_sizes {
 #define MMQ_TILE_Y_FP4_K MMQ_TILE_Y_K
 
 enum ggml_cuda_mmq_sram_layout {
+    GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_0,
     GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0,
     GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_1,
     GGML_CUDA_MMQ_SRAM_LAYOUT_Q2_K,
@@ -42,6 +43,8 @@ enum ggml_cuda_mmq_sram_layout {
 
 static constexpr __host__ __device__ int ggml_cuda_mmq_get_sram_stride_base(ggml_cuda_mmq_sram_layout sram_layout) {
     switch (sram_layout) {
+        case GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_0:
+            return MMQ_TILE_NE_K + MMQ_TILE_NE_K/QI4_0;
         case GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0:
             return 2*MMQ_TILE_NE_K + 2*MMQ_TILE_NE_K/QI8_0;
         case GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_1:
@@ -109,6 +112,7 @@ struct ggml_cuda_mmq_config {
         switch (type) {
             case GGML_TYPE_Q1_0:
             case GGML_TYPE_Q2_0:
+            case GGML_TYPE_Q4_0:
             case GGML_TYPE_Q5_0:
             case GGML_TYPE_Q8_0:
             case GGML_TYPE_IQ2_XXS:
