@@ -146,9 +146,6 @@ struct ggml_cuda_mmq_config {
         if (use_mma(cc)) {
             return true;
         }
-        if (GGML_CUDA_CC_IS_GCN(cc) && type == GGML_TYPE_Q4_0) {
-            return false;
-        }
         return use_mma_data_layout_dp4a();
     }
 
@@ -156,11 +153,6 @@ struct ggml_cuda_mmq_config {
         if (use_mma()) {
             return true;
         }
-#ifdef GCN
-        if (type == GGML_TYPE_Q4_0) {
-            return false;
-        }
-#endif // GCN
         return use_mma_data_layout_dp4a();
     }
 
