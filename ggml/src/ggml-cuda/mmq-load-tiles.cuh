@@ -733,6 +733,59 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
         const int x_ql_0 = get_int_b2(bxi->qs,    kqsx);
         const int x_qh_0 = get_int_b2(bxi->hmask, kqsx % (QI3_K/2)) >> (4 * (kqsx / (QI3_K/2)));
 
+#if defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
+        // Losslessly upcast Q3_K to Q8_0 (32-element blocks) on load so the MMA path can use Q8_0xQ8_1 dot products.
+        // In Q3_K, w = d * sc * (q_u - 4) with sc in [-32, 31] and q_u in [0, 7].
+        // Flipping the sign to w = (-d) * (sc * (4 - q_u)) maps sc * (4 - q_u) into [-128, 124], fitting exactly in int8_t.
+        if (kqsx < 8) {
+            x_df[i*sram_stride + kqsx] = -__half2float(bxi->d);
+        }
+
+        const int sc_packed = unpack_scales_q3_K(bxi->scales, kqsx / 4);
+        const int sc        = (int) (int8_t) (sc_packed >> (8 * (kqsx % 4)));
+        const int sc2       = sc  + sc;
+        const int sc3       = sc2 + sc;
+        const int sc4       = sc2 + sc2;
+
+        // 8-entry int8 LUT indexed by q_u in 0..7:
+        //   lut_lo = [4*sc, 3*sc, 2*sc, sc]
+        //   lut_hi = [0, -sc, -2*sc, -3*sc]
+#ifdef GGML_USE_HIP
+        const uint32_t lo01   = ggml_hip_perm(sc3,  sc4,  0x00000400u);
+        const uint32_t lo23   = ggml_hip_perm(sc,   sc2,  0x00000400u);
+        const uint32_t lut_lo = ggml_hip_perm(lo23, lo01, 0x05040100u);
+        const uint32_t hi01   = ggml_hip_perm(-sc,  0,    0x00000400u);
+        const uint32_t hi23   = ggml_hip_perm(-sc3, -sc2, 0x00000400u);
+        const uint32_t lut_hi = ggml_hip_perm(hi23, hi01, 0x05040100u);
+#else
+        const uint32_t lo01   = __byte_perm(sc4,  sc3,  0x0040);
+        const uint32_t lo23   = __byte_perm(sc2,  sc,   0x0040);
+        const uint32_t lut_lo = __byte_perm(lo01, lo23, 0x5410);
+        const uint32_t hi01   = __byte_perm(0,    -sc,  0x0040);
+        const uint32_t hi23   = __byte_perm(-sc2, -sc3, 0x0040);
+        const uint32_t lut_hi = __byte_perm(hi01, hi23, 0x5410);
+#endif // GGML_USE_HIP
+
+#pragma unroll
+        for (int l = 0; l < QR3_K; ++l) {
+            const int k = (kqsx/8)*32 + l*8 + kqsx % 8;
+            const int s = k / 4; // Q3_K sub-block index (0..15) for elements 4*k .. 4*k + 3.
+
+            const uint32_t lut_lo_l = ggml_cuda_shfl(lut_lo, s, 16);
+            const uint32_t lut_hi_l = ggml_cuda_shfl(lut_hi, s, 16);
+
+            const int x_ql_k =  (x_ql_0 >> (2*l))       & 0x03030303;
+            const int x_qh_k = ((x_qh_0 >>    l)  << 2) & 0x04040404;
+            const int x_q_u  = x_ql_k | x_qh_k; // 4 unsigned 3-bit quants in 0..7.
+
+#ifdef GGML_USE_HIP
+            x_qs[i*sram_stride + k] = ggml_hip_perm(lut_hi_l, lut_lo_l, x_q_u);
+#else
+            const int sel = __byte_perm(x_q_u | (x_q_u >> 4), 0, 0x0020);
+            x_qs[i*sram_stride + k] = __byte_perm(lut_lo_l, lut_hi_l, sel);
+#endif // GGML_USE_HIP
+        }
+#else
 #pragma unroll
         for (int l = 0; l < QR3_K; ++l) {
             const int k = (kqsx/8)*32 + l*8 + kqsx % 8;
@@ -742,14 +795,12 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
             const int x_qs_k = __vsub4(x_ql_k | x_qh_k, 0x04040404);
 
-#if defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
-            x_qs[i*sram_stride           + k] = x_qs_k;
-#else
             x_qs[i*(2*MMQ_TILE_NE_K + 1) + k] = x_qs_k;
-#endif // defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
         }
+#endif // defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
     }
 
+#if !(defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE))
     constexpr int rows_per_warp = warp_size / 4;
 #pragma unroll
     for (int i0 = 0; i0 < I; i0 += nwarps*rows_per_warp) {
@@ -765,20 +816,9 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const int sc = unpack_scales_q3_K(bxi->scales, ksc);
 
-#if defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
-        const int8_t * sc8 = (const int8_t *) &sc;
-        const float d = bxi->d;
-
-#pragma unroll
-        for (int l = 0; l < int(sizeof(int)); ++l) {
-            x_df[i*sram_stride + sizeof(int)*ksc + l] = d*sc8[l];
-        }
-#else
         x_sc[i*(MMQ_TILE_NE_K/8) + i/8 + ksc] = sc;
-#endif // defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
     }
 
-#if !(defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE))
 #pragma unroll
     for (int i0 = 0; i0 < I; i0 += nwarps*warp_size) {
         int i = (i0 + threadIdx.y*warp_size + threadIdx.x) % I;
@@ -791,7 +831,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         x_df[i] = bxi->d;
     }
-#endif // !(defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE)) || defined(AMD_WMMA_AVAILABLE)
+#endif // !(defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE))
 }
 
 template <ggml_type type, int J, bool fallback, bool has_fusion> static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_q4_K(
