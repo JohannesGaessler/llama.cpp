@@ -349,27 +349,89 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     constexpr int nwarps    = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
     constexpr int I         = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
 
-    constexpr tile_x_sizes txs = mmq_get_dp4a_tile_x_sizes(GGML_TYPE_Q5_1, I);
-    const int   * x_qs = (const int   *) x;
-    const half2 * x_dm = (const half2 *) x_qs + txs.qs;
-    const int   * y_qs = (const int   *) y + 4;
-    const half2 * y_ds = (const half2 *) y;
+    if constexpr (ggml_cuda_mmq_get_config(type, J, fallback, GGML_PREC_Q8).use_mma_data_layout()) {
+        constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
+        constexpr int padding     = ggml_cuda_mmq_get_sram_padding();
+        const int   * x_qs = (const int   *) x;
+        const half2 * x_dm = (const half2 *) x_qs + 2*MMQ_TILE_NE_K + (padding == 1 ? 0 : (threadIdx.x / 8) % 4);
+        const int   * y_qs = (const int   *) y + 4;
+        const half2 * y_ds = (const half2 *) y;
 
 // #pragma unroll
-    for (int k01 = 0; k01 < MMQ_TILE_NE_K; k01 += VDR_Q8_0_Q8_1_MMQ) {
-        const int k0 = k00 + k01;
+        for (int k01 = 0; k01 < MMQ_TILE_NE_K; k01 += VDR_Q8_0_Q8_1_MMQ) {
+#pragma unroll
+            for (int j0 = 0; j0 < J; j0 += nwarps) {
+                const int j = j0 + threadIdx.y;
 
 #pragma unroll
-        for (int j0 = 0; j0 < J; j0 += nwarps) {
-            const int j = j0 + threadIdx.y;
+                for (int i0 = 0; i0 < I; i0 += warp_size) {
+                    const int i = i0 + threadIdx.x;
+
+                    int sumi = 0;
+                    if constexpr (padding == 1) {
+#pragma unroll
+                        for (int k2 = 0; k2 < VDR_Q8_0_Q8_1_MMQ; ++k2) {
+                            sumi = ggml_cuda_dp4a(
+                                x_qs[i*sram_stride  +  k00 + k01 + k2],
+                                y_qs[j*MMQ_TILE_Y_K + (k00 + k01 + k2) % MMQ_TILE_NE_K],
+                                sumi);
+                        }
+                    } else {
+#pragma unroll
+                        for (int k02 = 0; k02 < VDR_Q8_0_Q8_1_MMQ; k02 += 4) {
+                            const int k0 = k00 + k01 + k02;
+
+                            int u[4];
+                            int v[4];
+                            ggml_cuda_memcpy_1<16>(u, x_qs + i*sram_stride  + k0);
+                            ggml_cuda_memcpy_1<16>(v, y_qs + j*MMQ_TILE_Y_K + k0 % MMQ_TILE_NE_K);
+#pragma unroll
+                            for (int l = 0; l < 4; ++l) {
+                                sumi = ggml_cuda_dp4a(u[l], v[l], sumi);
+                            }
+                        }
+                    }
+
+                    const int k0 = k00 + k01;
+                    const half2 dm = x_dm[i*sram_stride  + k0/QI8_1];
+                    const half2 ds = y_ds[j*MMQ_TILE_Y_K + k01/QI8_1];
+#ifdef FAST_FP16_AVAILABLE
+                    const float2 tmp = __half22float2(__hmul2(dm, ds));
+                    const float d8d8 = tmp.x;
+                    const float m8s8 = tmp.y;
+#else
+                    const float2 dmf = __half22float2(dm);
+                    const float2 dsf = __half22float2(ds);
+                    const float d8d8 = dmf.x * dsf.x;
+                    const float m8s8 = dmf.y * dsf.y;
+#endif // FAST_FP16_AVAILABLE
+                    sum[j0/nwarps*I/warp_size + i0/warp_size] += sumi*d8d8 + m8s8 / (QI8_1 / (QR5_1*VDR_Q5_1_Q8_1_MMQ));
+                }
+            }
+        }
+    } else {
+        constexpr tile_x_sizes txs = mmq_get_dp4a_tile_x_sizes(GGML_TYPE_Q5_1, I);
+        const int   * x_qs = (const int   *) x;
+        const half2 * x_dm = (const half2 *) x_qs + txs.qs;
+        const int   * y_qs = (const int   *) y + 4;
+        const half2 * y_ds = (const half2 *) y;
+
+// #pragma unroll
+        for (int k01 = 0; k01 < MMQ_TILE_NE_K; k01 += VDR_Q8_0_Q8_1_MMQ) {
+            const int k0 = k00 + k01;
 
 #pragma unroll
-            for (int i0 = 0; i0 < I; i0 += warp_size) {
-                const int i = i0 + threadIdx.x;
+            for (int j0 = 0; j0 < J; j0 += nwarps) {
+                const int j = j0 + threadIdx.y;
 
-                sum[j0/nwarps*I/warp_size + i0/warp_size] += vec_dot_q8_1_q8_1_impl<QR5_1*VDR_Q5_1_Q8_1_MMQ>
-                    (&x_qs[i*(2*MMQ_TILE_NE_K + 1) + k0], &y_qs[j*MMQ_TILE_Y_K + k01],
-                    x_dm[i*(MMQ_TILE_NE_K/QI5_1) + i/QI5_1 + k0/QI8_1], y_ds[j*MMQ_TILE_Y_K + k01/QI8_1]);
+#pragma unroll
+                for (int i0 = 0; i0 < I; i0 += warp_size) {
+                    const int i = i0 + threadIdx.x;
+
+                    sum[j0/nwarps*I/warp_size + i0/warp_size] += vec_dot_q8_1_q8_1_impl<QR5_1*VDR_Q5_1_Q8_1_MMQ>
+                        (&x_qs[i*(2*MMQ_TILE_NE_K + 1) + k0], &y_qs[j*MMQ_TILE_Y_K + k01],
+                        x_dm[i*(MMQ_TILE_NE_K/QI5_1) + i/QI5_1 + k0/QI8_1], y_ds[j*MMQ_TILE_Y_K + k01/QI8_1]);
+                }
             }
         }
     }
