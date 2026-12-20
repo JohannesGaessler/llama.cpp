@@ -119,6 +119,8 @@ struct ggml_cuda_mmq_config {
             case GGML_TYPE_Q4_1:
             case GGML_TYPE_Q5_0:
             case GGML_TYPE_Q8_0:
+            case GGML_TYPE_TQ1_0:
+            case GGML_TYPE_TQ2_0:
             case GGML_TYPE_IQ2_XXS:
             case GGML_TYPE_IQ3_XXS:
             case GGML_TYPE_IQ3_S:

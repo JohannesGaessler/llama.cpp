@@ -1959,15 +1959,9 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     constexpr int nwarps    = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
     constexpr int I         = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
 
-#if defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
     constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     int   * x_qs = (int   *)  x_tile;
     float * x_df = (float *) (x_qs + 2*MMQ_TILE_NE_K);
-#else
-    constexpr tile_x_sizes txs = mmq_get_dp4a_tile_x_sizes(GGML_TYPE_Q8_0, I);
-    int   * x_qs = (int   *)  x_tile;
-    float * x_df = (float *) (x_qs + txs.qs);
-#endif // defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
 
     constexpr int threads_per_row         = QK_K / 16;
     constexpr int nrows                   = warp_size / threads_per_row;
@@ -1991,11 +1985,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const block_tq1_0 * bxi = (const block_tq1_0 *) x + kbx0 + i*stride;
 
-#if defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
-        int * row = x_qs + i*sram_stride           + dst_offset;
-#else
-        int * row = x_qs + i*(2*MMQ_TILE_NE_K + 1) + dst_offset;
-#endif // defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
+        int * row = x_qs + i*sram_stride + dst_offset;
 
         if (kqsx < 10) {
             const int p3  = pow3[kqsx / 2];
@@ -2034,11 +2024,8 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const block_tq1_0 * bxi = (const block_tq1_0 *) x + kbx0 + i*stride;
 
-#if defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
-        x_df[i*sram_stride                           + ksx] = bxi->d;
-#else
-        x_df[i*(2*MMQ_TILE_NE_K/QI8_0) + i/(QI8_0/2) + ksx] = bxi->d;
-#endif // defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
+        constexpr bool use_mma = ggml_cuda_mmq_get_config(type, J, fallback, GGML_PREC_Q8).use_mma() || ggml_cuda_mmq_get_sram_padding() == 1;
+        x_df[i*sram_stride + ksx + (use_mma ? 0 : (i/8)%4)] = bxi->d;
     }
 }
 
@@ -2051,15 +2038,9 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     constexpr int nwarps    = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
     constexpr int I         = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
 
-#if defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
     constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     int   * x_qs = (int   *)  x_tile;
     float * x_df = (float *) (x_qs + 2*MMQ_TILE_NE_K);
-#else
-    constexpr tile_x_sizes txs = mmq_get_dp4a_tile_x_sizes(GGML_TYPE_Q8_0, I);
-    int   * x_qs = (int   *)  x_tile;
-    float * x_df = (float *) (x_qs + txs.qs);
-#endif // defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
 
     constexpr int threads_per_row         = QK_K / 16;
     constexpr int nrows                   = warp_size / threads_per_row;
@@ -2085,11 +2066,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const block_tq2_0 * bxi = (const block_tq2_0 *) x + kbx0 + i*stride;
 
-#if defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
-        int * row = x_qs + i*sram_stride           + dst_offset;
-#else
-        int * row = x_qs + i*(2*MMQ_TILE_NE_K + 1) + dst_offset;
-#endif // defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
+        int * row = x_qs + i*sram_stride + dst_offset;
 
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
@@ -2109,10 +2086,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const block_tq2_0 * bxi = (const block_tq2_0 *) x + kbx0 + i*stride;
 
-#if defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
-        x_df[i*sram_stride                           + ksx] = bxi->d;
-#else
-        x_df[i*(2*MMQ_TILE_NE_K/QI8_0) + i/(QI8_0/2) + ksx] = bxi->d;
-#endif // defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
+        constexpr bool use_mma = ggml_cuda_mmq_get_config(type, J, fallback, GGML_PREC_Q8).use_mma() || ggml_cuda_mmq_get_sram_padding() == 1;
+        x_df[i*sram_stride + ksx + (use_mma ? 0 : (i/8)%4)] = bxi->d;
     }
 }
