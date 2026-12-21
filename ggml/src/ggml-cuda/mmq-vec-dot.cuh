@@ -73,8 +73,48 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f32(
         }
     }
 #else
-    GGML_UNUSED_VARS(x, y, sum);
-    NO_DEVICE_CODE;
+    if constexpr (ggml_cuda_mmq_get_type(type, J, fallback, GGML_PREC_UNDEFINED) == GGML_TYPE_COUNT) {
+        GGML_UNUSED_VARS(x, y, sum);
+        NO_DEVICE_CODE;
+        return;
+    } else {
+        constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
+        constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_UNDEFINED) / warp_size;
+        constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_UNDEFINED);
+        constexpr int sram_stride = MMQ_TILE_NE_K;
+
+        const float * xf = (const float *) x;
+        const float * yf = (const float *) y;
+
+#pragma unroll
+        for (int k0 = 0; k0 < MMQ_TILE_NE_K; k0 += 4) {
+            float x_val[I / warp_size][4];
+#pragma unroll
+            for (int i0 = 0; i0 < I; i0 += warp_size) {
+                const int i = i0 + threadIdx.x;
+                const uint32_t offset = i * sram_stride + k0;
+                ggml_cuda_memcpy_1<16>(x_val[i0 / warp_size], xf + ggml_cuda_mma::swizzle<sram_stride, float>(offset, i));
+            }
+
+#pragma unroll
+            for (int j0 = 0; j0 < J; j0 += nwarps) {
+                const int j = j0 + threadIdx.y;
+                float y_val[4];
+                const uint32_t offset = j * sram_stride + k0;
+                ggml_cuda_memcpy_1<16>(y_val, yf + ggml_cuda_mma::swizzle<sram_stride, float>(offset, j));
+
+#pragma unroll
+                for (int i0 = 0; i0 < I; i0 += warp_size) {
+                    float acc = sum[(j0 / nwarps) * (I / warp_size) + i0 / warp_size];
+#pragma unroll
+                    for (int l = 0; l < 4; ++l) {
+                        acc += x_val[i0 / warp_size][l] * y_val[l];
+                    }
+                    sum[(j0 / nwarps) * (I / warp_size) + i0 / warp_size] = acc;
+                }
+            }
+        }
+    }
 #endif // defined(AMD_MFMA_AVAILABLE) || defined(AMPERE_MMA_AVAILABLE)
 }
 

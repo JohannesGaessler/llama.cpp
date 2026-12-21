@@ -573,8 +573,6 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
 
     switch (type) {
         case GGML_TYPE_F32:
-            mmq_supported = ampere_mma_available(cc) || amd_mfma_available(cc);
-            break;
         case GGML_TYPE_Q1_0:
         case GGML_TYPE_Q2_0:
         case GGML_TYPE_Q4_0:
@@ -625,6 +623,10 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
         }
     }
 
+    if (type == GGML_TYPE_F32) {
+        return cc != GGML_CUDA_CC_PH1;
+    }
+
     if (turing_mma_available(cc)) {
         return true;
     }
@@ -644,9 +646,6 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
     }
 
     if (amd_mfma_available(cc)) {
-        if (type == GGML_TYPE_F32) {
-            return true;
-        }
         // As of ROCM 7.0 rocblas/tensile performs very poorly on CDNA3 and hipblaslt (via ROCBLAS_USE_HIPBLASLT)
         // performs better but is currently suffering from a crash on this architecture.
         // TODO: Revisit when hipblaslt is fixed on CDNA3
