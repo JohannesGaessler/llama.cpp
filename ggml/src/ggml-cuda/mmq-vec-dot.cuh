@@ -165,7 +165,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
                 if constexpr (padding == 1) {
                     int sumi = 0;
-                #pragma unroll
+#pragma unroll
                     for (int k2 = 0; k2 < VDR_Q8_0_Q8_1_MMQ; ++k2) {
                         sumi = ggml_cuda_dp4a(
                             x_qs[i*sram_stride  +  k00 + k01 + k2],
