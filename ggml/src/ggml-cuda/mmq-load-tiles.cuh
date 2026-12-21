@@ -599,7 +599,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     constexpr int nrows           = warp_size / threads_per_row;
     const int kqsx                = threadIdx.x % threads_per_row;
 
-#if defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE)
+    if constexpr (ggml_cuda_mmq_get_sram_layout(type, J, fallback, GGML_PREC_Q8) == GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0) {
     // q3_K has blocks of size 16 with integer scales.
     // These blocks can be converted losslessly into q8_0 blocks of size 32 by applying the integer scale to the nibbles.
     // However, this is not universally faster.
@@ -625,7 +625,8 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
         // In Q3_K, w = d * sc * (q_u - 4) with sc in [-32, 31] and q_u in [0, 7].
         // Flipping the sign to w = (-d) * (sc * (4 - q_u)) maps sc * (4 - q_u) into [-128, 124], fitting exactly in int8_t.
         if (kqsx < 8) {
-            x_df[i*sram_stride + kqsx] = -__half2float(bxi->d);
+            constexpr bool use_mma = ggml_cuda_mmq_get_config(type, J, fallback, GGML_PREC_Q8).use_mma() || ggml_cuda_mmq_get_sram_padding() == 1;
+            x_df[i*sram_stride + kqsx + (use_mma ? 0 : (i/8)%4)] = -__half2float(bxi->d);
         }
 
         const int sc_packed = unpack_scales_q3_K(bxi->scales, kqsx / 4);
@@ -673,7 +674,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 #endif // GGML_USE_HIP
         }
     }
-#else // defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE)
+    } else {
     // Path without repacking the q3_k blocks to blocks of size 32.
     // They are instead kept as blocks of size 16 with the integer scale being applied to the per-superblock float scale.
     constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
@@ -731,7 +732,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
             x_df[i*sram_stride + sizeof(int)*ksc + l + pad_off] = d*sc8[l];
         }
     }
-#endif // defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE)
+    }
 }
 
 template <ggml_type type, int J, bool fallback, bool has_fusion> static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_q4_K(
