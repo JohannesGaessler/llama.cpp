@@ -676,16 +676,9 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 #else // defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE)
     // Path without repacking the q3_k blocks to blocks of size 32.
     // They are instead kept as blocks of size 16 with the integer scale being applied to the per-superblock float scale.
-#if defined(AMD_WMMA_AVAILABLE)
     constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     int   * x_qs = (int   *)  x_tile;
     float * x_df = (float *) (x_qs + MMQ_TILE_NE_K*2);
-#else
-    constexpr tile_x_sizes txs = mmq_get_dp4a_tile_x_sizes(GGML_TYPE_Q3_K, I);
-    int   * x_qs = (int   *)  x_tile;
-    float * x_df = (float *) (x_qs + txs.qs);
-    int   * x_sc = (int   *) (x_df + txs.dm);
-#endif // defined(AMD_WMMA_AVAILABLE)
 
 #pragma unroll
     for (int i0 = 0; i0 < I; i0 += nrows*nwarps) {
@@ -709,11 +702,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
             const int x_qs_k = __vsub4(x_ql_k | x_qh_k, 0x04040404);
 
-#if defined(AMD_WMMA_AVAILABLE)
-            x_qs[i*sram_stride           + k] = x_qs_k;
-#else
-            x_qs[i*(2*MMQ_TILE_NE_K + 1) + k] = x_qs_k;
-#endif // defined(AMD_WMMA_AVAILABLE)
+            x_qs[i*sram_stride + k] = x_qs_k;
         }
     }
 
@@ -732,33 +721,16 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const int sc = unpack_scales_q3_K(bxi->scales, ksc);
 
-#if defined(AMD_WMMA_AVAILABLE)
         const int8_t * sc8 = (const int8_t *) &sc;
         const float d = bxi->d;
+        constexpr bool use_mma = ggml_cuda_mmq_get_config(type, J, fallback, GGML_PREC_Q8).use_mma() || ggml_cuda_mmq_get_sram_padding() == 1;
+        const int pad_off = use_mma ? 0 : (i/8)%4;
 
 #pragma unroll
         for (int l = 0; l < int(sizeof(int)); ++l) {
-            x_df[i*sram_stride + sizeof(int)*ksc + l] = d*sc8[l];
+            x_df[i*sram_stride + sizeof(int)*ksc + l + pad_off] = d*sc8[l];
         }
-#else
-        x_sc[i*(MMQ_TILE_NE_K/8) + i/8 + ksc] = sc;
-#endif // defined(AMD_WMMA_AVAILABLE)
     }
-
-#if !defined(AMD_WMMA_AVAILABLE)
-#pragma unroll
-    for (int i0 = 0; i0 < I; i0 += nwarps*warp_size) {
-        int i = (i0 + threadIdx.y*warp_size + threadIdx.x) % I;
-
-        if (fallback) {
-            i = min(i, i_max);
-        }
-
-        const block_q3_K * bxi = (const block_q3_K *) x + kbx0 + i*stride;
-
-        x_df[i] = bxi->d;
-    }
-#endif // !defined(AMD_WMMA_AVAILABLE)
 #endif // defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE)
 }
 
