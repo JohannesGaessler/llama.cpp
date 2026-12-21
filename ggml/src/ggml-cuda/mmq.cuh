@@ -388,11 +388,6 @@ static __global__ void mul_mat_q(
 #else
     constexpr bool fusion_available = false;
 #endif // TURING_MMA_AVAILABLE
-#if defined(AMPERE_MMA_AVAILABLE) || defined(AMD_MFMA_AVAILABLE)
-    constexpr bool f32_mma_available_dev = true;
-#else
-    constexpr bool f32_mma_available_dev = false;
-#endif // defined(AMPERE_MMA_AVAILABLE) || defined(AMD_MFMA_AVAILABLE)
 #ifdef BLACKWELL_MMA_AVAILABLE
     constexpr bool native_fp4_available = true;
 #else
@@ -408,7 +403,6 @@ static __global__ void mul_mat_q(
     // Skip unused template specializations for faster compilation (the host only uses 4-bit src1 with native FP4
     // and the JIWZ order on GB10):
     if (ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).type == GGML_TYPE_COUNT ||
-            (type == GGML_TYPE_F32 && !f32_mma_available_dev) ||
             (has_fusion && (!fusion_available || (prec_src1 == GGML_PREC_Q4 && !native_fp4_available))) ||
             (iter_order == MMQ_ITER_ORDER_JIWZ && !jiwz_available)) {
         NO_DEVICE_CODE;

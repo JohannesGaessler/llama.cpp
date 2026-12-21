@@ -118,10 +118,20 @@ struct ggml_cuda_mmq_config {
     }
 
     __host__ bool use_mma(const int cc) const {
+        if (type == GGML_TYPE_F32) {
+            return amd_mfma_available(cc) || ampere_mma_available(cc);
+        }
         return amd_mfma_available(cc) || amd_wmma_available(cc) || turing_mma_available(cc);
     }
 
     constexpr __device__ bool use_mma() const {
+        if (type == GGML_TYPE_F32) {
+#if defined(AMD_MFMA_AVAILABLE) || defined(AMPERE_MMA_AVAILABLE)
+            return true;
+#else
+            return false;
+#endif // defined(AMD_MFMA_AVAILABLE) || defined(AMPERE_MMA_AVAILABLE)
+        }
 #if defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE)
         return true;
 #else
