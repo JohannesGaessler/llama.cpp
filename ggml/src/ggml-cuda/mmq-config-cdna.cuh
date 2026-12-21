@@ -1,4 +1,12 @@
 static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config_cdna(ggml_type type, int J, bool fallback) {
+    CASE(GGML_TYPE_F32, 256, 2,  64,  16, GGML_CUDA_MMQ_SRAM_LAYOUT_F32, MMQ_ITER_K_F32, true, true);
+    CASE(GGML_TYPE_F32, 256, 2,  64,  32, GGML_CUDA_MMQ_SRAM_LAYOUT_F32, MMQ_ITER_K_F32, true, true);
+    CASE(GGML_TYPE_F32, 256, 2,  64,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_F32, MMQ_ITER_K_F32, true, true);
+    CASE(GGML_TYPE_F32, 256, 2,  64,  16, GGML_CUDA_MMQ_SRAM_LAYOUT_F32, MMQ_ITER_K_F32, true, false);
+    CASE(GGML_TYPE_F32, 256, 2,  64,  32, GGML_CUDA_MMQ_SRAM_LAYOUT_F32, MMQ_ITER_K_F32, true, false);
+    CASE(GGML_TYPE_F32, 256, 2,  64,  48, GGML_CUDA_MMQ_SRAM_LAYOUT_F32, MMQ_ITER_K_F32, true, false);
+    CASE(GGML_TYPE_F32, 256, 2,  64,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_F32, MMQ_ITER_K_F32, true, false);
+
     CASE(GGML_TYPE_Q1_0, 256, 2,  64,  16, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, true, true);
     CASE(GGML_TYPE_Q1_0, 256, 2,  64,  32, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, true, true);
     CASE(GGML_TYPE_Q1_0, 256, 2,  64,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, true, true);
