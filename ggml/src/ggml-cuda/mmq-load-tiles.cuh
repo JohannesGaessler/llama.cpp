@@ -4,7 +4,7 @@
 #include "common-reduce.cuh"
 
 #include "mmq-config.cuh"
-#include "vecdotq.cuh"
+#include "quantize-unpack.cuh"
 
 // Fused gate/up/GLU: the weight tile alternates chunks of this many up and gate rows, so rows r and r + 8 of an MMA tile (same thread) pair up.
 static constexpr int GGML_CUDA_MMQ_FUSION_ROWS = 8;
