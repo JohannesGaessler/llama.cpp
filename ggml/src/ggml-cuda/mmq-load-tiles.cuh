@@ -11,52 +11,69 @@ template <int J, bool fallback>
 static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_f32(
         const char * __restrict__ x, int * __restrict__ x_tile,
         const int offset_x, const int kb0, const int kb0_stop, const int i_max, const int stride) {
-    constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(GGML_TYPE_F32, J, fallback, GGML_PREC_UNDEFINED) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(GGML_TYPE_F32, J, fallback, GGML_PREC_UNDEFINED);
-    constexpr int sram_stride = MMQ_TILE_NE_K;
+    if constexpr (ggml_cuda_mmq_get_type(GGML_TYPE_F32, J, fallback, GGML_PREC_UNDEFINED) == GGML_TYPE_COUNT) {
+        GGML_UNUSED_VARS(x, x_tile, offset_x, kb0, kb0_stop, i_max, stride);
+        NO_DEVICE_CODE;
+        return;
+    } else {
+        constexpr int warp_size     = ggml_cuda_get_physical_warp_size();
+        constexpr int nwarps        = ggml_cuda_mmq_get_nthreads(GGML_TYPE_F32, J, fallback, GGML_PREC_UNDEFINED) / warp_size;
+        constexpr int I             = ggml_cuda_mmq_get_I(GGML_TYPE_F32, J, fallback, GGML_PREC_UNDEFINED);
+        constexpr int sram_stride   = MMQ_TILE_NE_K;
+        constexpr int rows_per_warp = warp_size / MMQ_TILE_NE_K;
 
-    static_assert(warp_size == MMQ_TILE_NE_K, "F32 MMQ assumes warp_size == 32");
+        static_assert(warp_size % MMQ_TILE_NE_K == 0, "F32 MMQ assumes warp_size is a multiple of MMQ_TILE_NE_K");
+        static_assert(I % (nwarps * rows_per_warp) == 0, "F32 MMQ assumes I is a multiple of rows loaded per iteration");
 
-    const float * xf  = (const float *) x + offset_x;
-    float       * x_s = (float *) x_tile;
+        const float * xf  = (const float *) x + offset_x;
+        float       * x_s = (float *) x_tile;
 
-    const int  k       = threadIdx.x;
-    const bool k_valid = kb0 + k < kb0_stop;
+        const int  k       = threadIdx.x % MMQ_TILE_NE_K;
+        const int  i_warp  = threadIdx.y * rows_per_warp + threadIdx.x / MMQ_TILE_NE_K;
+        const bool k_valid = kb0 + k < kb0_stop;
 
 #pragma unroll
-    for (int i0 = 0; i0 < I; i0 += nwarps) {
-        const int i         = i0 + threadIdx.y;
-        const int i_clamped = fallback ? min(i, i_max) : i;
+        for (int i0 = 0; i0 < I; i0 += nwarps * rows_per_warp) {
+            const int i         = i0 + i_warp;
+            const int i_clamped = fallback ? min(i, i_max) : i;
 
-        const float    val    = k_valid ? xf[i_clamped*stride + kb0 + k] : 0.0f;
-        const uint32_t offset = i * sram_stride + k;
-        x_s[ggml_cuda_mma::swizzle<sram_stride, float>(offset, i)] = val;
+            const float    val    = k_valid ? xf[i_clamped*stride + kb0 + k] : 0.0f;
+            const uint32_t offset = i * sram_stride + k;
+            x_s[ggml_cuda_mma::swizzle<sram_stride, float>(offset, i)] = val;
+        }
     }
 }
 
 template <int J, bool fallback>
 static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_y_f32(
         const int * __restrict__ y, int * __restrict__ y_tile, const int kb0, const int stride_col_y) {
-    constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(GGML_TYPE_F32, J, fallback, GGML_PREC_UNDEFINED) / warp_size;
-    constexpr int sram_stride = MMQ_TILE_NE_K;
+    if constexpr (ggml_cuda_mmq_get_type(GGML_TYPE_F32, J, fallback, GGML_PREC_UNDEFINED) == GGML_TYPE_COUNT) {
+        GGML_UNUSED_VARS(y, y_tile, kb0, stride_col_y);
+        NO_DEVICE_CODE;
+        return;
+    } else {
+        constexpr int warp_size     = ggml_cuda_get_physical_warp_size();
+        constexpr int nwarps        = ggml_cuda_mmq_get_nthreads(GGML_TYPE_F32, J, fallback, GGML_PREC_UNDEFINED) / warp_size;
+        constexpr int sram_stride   = MMQ_TILE_NE_K;
+        constexpr int rows_per_warp = warp_size / MMQ_TILE_NE_K;
 
-    static_assert(warp_size == MMQ_TILE_NE_K, "F32 MMQ assumes warp_size == 32");
-    static_assert(J % nwarps == 0, "F32 MMQ assumes J is a multiple of nwarps");
+        static_assert(warp_size % MMQ_TILE_NE_K == 0, "F32 MMQ assumes warp_size is a multiple of MMQ_TILE_NE_K");
+        static_assert(J % (nwarps * rows_per_warp) == 0, "F32 MMQ assumes J is a multiple of rows loaded per iteration");
 
-    const float * yf  = (const float *) y;
-    float       * y_s = (float *) y_tile;
+        const float * yf  = (const float *) y;
+        float       * y_s = (float *) y_tile;
 
-    const int k = threadIdx.x;
+        const int k      = threadIdx.x % MMQ_TILE_NE_K;
+        const int j_warp = threadIdx.y * rows_per_warp + threadIdx.x / MMQ_TILE_NE_K;
 
 #pragma unroll
-    for (int j0 = 0; j0 < J; j0 += nwarps) {
-        const int j = j0 + threadIdx.y;
+        for (int j0 = 0; j0 < J; j0 += nwarps * rows_per_warp) {
+            const int j = j0 + j_warp;
 
-        const float    val    = yf[j*stride_col_y + kb0 + k];
-        const uint32_t offset = j * sram_stride + k;
-        y_s[ggml_cuda_mma::swizzle<sram_stride, float>(offset, j)] = val;
+            const float    val    = yf[j*stride_col_y + kb0 + k];
+            const uint32_t offset = j * sram_stride + k;
+            y_s[ggml_cuda_mma::swizzle<sram_stride, float>(offset, j)] = val;
+        }
     }
 }
 

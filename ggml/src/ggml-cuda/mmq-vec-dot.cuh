@@ -11,10 +11,16 @@ template <ggml_type type, int J, bool fallback>
 static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f32(
         const int * __restrict__ x, const int * __restrict__ y, float * __restrict__ sum, const int k00) {
     GGML_UNUSED(k00);
-#ifdef AMPERE_MMA_AVAILABLE
+#if defined(AMD_MFMA_AVAILABLE) || defined(AMPERE_MMA_AVAILABLE)
+#if defined(AMD_MFMA_AVAILABLE)
+    typedef tile<16,  8, float, DATA_LAYOUT_I_MAJOR> tile_A;
+    typedef tile<16,  8, float, DATA_LAYOUT_I_MAJOR> tile_B;
+    typedef tile<16, 16, float, DATA_LAYOUT_J_MAJOR> tile_C;
+#else
     typedef tile<16, 8, float> tile_A;
     typedef tile< 8, 8, float> tile_B;
     typedef tile<16, 8, float> tile_C;
+#endif // defined(AMD_MFMA_AVAILABLE)
 
     constexpr int sram_stride   = MMQ_TILE_NE_K;
     constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, GGML_PREC_UNDEFINED);
@@ -69,7 +75,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f32(
 #else
     GGML_UNUSED_VARS(x, y, sum);
     NO_DEVICE_CODE;
-#endif // AMPERE_MMA_AVAILABLE
+#endif // defined(AMD_MFMA_AVAILABLE) || defined(AMPERE_MMA_AVAILABLE)
 }
 
 template <ggml_type type, int J, bool fallback> static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q4_0_q8_1(
