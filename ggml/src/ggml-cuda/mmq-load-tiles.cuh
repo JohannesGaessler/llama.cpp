@@ -10,7 +10,7 @@
 template <int J, bool fallback>
 static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_f32(
         const char * __restrict__ x, int * __restrict__ x_tile,
-        const int64_t offset_x, const int kb0, const int kb0_stop, const int i_max, const int stride) {
+        const int offset_x, const int kb0, const int kb0_stop, const int i_max, const int stride) {
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
     constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(GGML_TYPE_F32, J, fallback, GGML_PREC_UNDEFINED) / warp_size;
     constexpr int I           = ggml_cuda_mmq_get_I(GGML_TYPE_F32, J, fallback, GGML_PREC_UNDEFINED);
@@ -29,7 +29,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_f32(
         const int i         = i0 + threadIdx.y;
         const int i_clamped = fallback ? min(i, i_max) : i;
 
-        const float    val    = k_valid ? xf[int64_t(i_clamped)*stride + kb0 + k] : 0.0f;
+        const float    val    = k_valid ? xf[i_clamped*stride + kb0 + k] : 0.0f;
         const uint32_t offset = i * sram_stride + k;
         x_s[ggml_cuda_mma::swizzle<sram_stride, float>(offset, i)] = val;
     }
@@ -54,7 +54,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_y_f32(
     for (int j0 = 0; j0 < J; j0 += nwarps) {
         const int j = j0 + threadIdx.y;
 
-        const float    val    = yf[int64_t(j)*stride_col_y + kb0 + k];
+        const float    val    = yf[j*stride_col_y + kb0 + k];
         const uint32_t offset = j * sram_stride + k;
         y_s[ggml_cuda_mma::swizzle<sram_stride, float>(offset, j)] = val;
     }

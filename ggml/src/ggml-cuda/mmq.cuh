@@ -231,7 +231,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back(
 // dst is a tensor of type type_dst, offset_dst is the offset of the tile in its values.
 template <ggml_type type, int J, bool fallback, bool fixup, ggml_prec prec_src1, bool has_fusion>
 static __device__ __forceinline__ void mul_mat_q_process_tile(
-        const char * __restrict__ x, const char * __restrict__ x_gate, const int64_t offset_x, const int * __restrict__ y,
+        const char * __restrict__ x, const char * __restrict__ x_gate, const int offset_x, const int * __restrict__ y,
         const int * __restrict__ ids_dst, void * __restrict__ dst, const int64_t offset_dst, float * __restrict__ tmp_fixup,
         const float * __restrict__ y_scale, const ggml_glu_op glu_op, const float glu_limit,
         const float * __restrict__ x_scale, const float * __restrict__ gate_scale,
@@ -459,7 +459,7 @@ static __global__ void mul_mat_q(
         // Defaults for regular matrix multiplication:
         int col_low        = jt*J;
         int col_high       = min(col_low + J, ncols_dst);
-        int64_t offset_y   = int64_t(wt)*stride_sample_y + int64_t(zt)*stride_channel_y;
+        int offset_y       = wt*stride_sample_y   + zt*stride_channel_y;
         int offset_y_scale = wt*nchannels_y.z*ncols_y + zt*ncols_y;
         int64_t offset_dst = (int64_t) wt*stride_sample_dst + (int64_t) zt*stride_channel_dst + (int64_t) jt*J*stride_col_dst;
 
@@ -492,7 +492,7 @@ static __global__ void mul_mat_q(
         }
 
         if constexpr (is_f32) {
-            offset_y += int64_t(col_low) * stride_col_y;
+            offset_y += col_low * stride_col_y;
         } else {
             offset_y += col_low * (sizeof(block_q8_1_mmq)/sizeof(int));
         }
@@ -503,7 +503,7 @@ static __global__ void mul_mat_q(
 
         const int tile_x_i_max = nrows_x - it*I_dst - 1;
 
-        const int64_t offset_x = int64_t(fastdiv(wt, sample_ratio))*stride_sample_x + int64_t(fastdiv(zt, channel_ratio))*stride_channel_x + int64_t(it)*I_dst*stride_row_x;
+        const int offset_x = fastdiv(wt, sample_ratio)*stride_sample_x + fastdiv(zt, channel_ratio)*stride_channel_x + it*I_dst*stride_row_x;
 
         // With ids the NVFP4 weight scales are per expert.
         const float * x_scale_tile    = x_scale    && ids_dst ? x_scale    + zt : x_scale;
@@ -537,7 +537,7 @@ static __global__ void mul_mat_q(
         // Defaults for regular matrix multiplication:
         int col_low        = jt*J;
         int col_high       = min(col_low + J, ncols_dst);
-        int64_t offset_y   = int64_t(wt)*stride_sample_y + int64_t(zt)*stride_channel_y;
+        int offset_y       = wt*stride_sample_y   + zt*stride_channel_y;
         int offset_y_scale = wt*nchannels_y.z*ncols_y + zt*ncols_y;
         int64_t offset_dst = (int64_t) wt*stride_sample_dst + (int64_t) zt*stride_channel_dst + (int64_t) jt*J*stride_col_dst;
 
@@ -576,7 +576,7 @@ static __global__ void mul_mat_q(
         }
 
         if constexpr (is_f32) {
-            offset_y += int64_t(col_low) * stride_col_y;
+            offset_y += col_low * stride_col_y;
         } else {
             offset_y += col_low * (sizeof(block_q8_1_mmq) / sizeof(int));
         }
@@ -587,7 +587,7 @@ static __global__ void mul_mat_q(
 
         const int tile_x_i_max = nrows_x - it*I - 1;
 
-        const int64_t offset_x = int64_t(fastdiv(wt, sample_ratio))*stride_sample_x + int64_t(fastdiv(zt, channel_ratio))*stride_channel_x + int64_t(it)*I*stride_row_x;
+        const int offset_x = fastdiv(wt, sample_ratio)*stride_sample_x + fastdiv(zt, channel_ratio)*stride_channel_x + it*I*stride_row_x;
 
         const float * x_scale_tile = x_scale && ids_dst ? x_scale + zt : x_scale;
 
@@ -614,7 +614,7 @@ static __global__ void mul_mat_q(
     // Defaults for regular matrix multiplication:
     int col_low        = jt*J;
     int col_high       = min(col_low + J, ncols_dst);
-    int64_t offset_y   = int64_t(wt)*stride_sample_y + int64_t(zt)*stride_channel_y;
+    int offset_y       = wt*stride_sample_y   + zt*stride_channel_y;
     int offset_y_scale = wt*nchannels_y.z*ncols_y + zt*ncols_y;
     int64_t offset_dst = (int64_t) wt*stride_sample_dst + (int64_t) zt*stride_channel_dst + (int64_t) jt*J*stride_col_dst;
 
@@ -648,7 +648,7 @@ static __global__ void mul_mat_q(
     }
 
     if constexpr (is_f32) {
-        offset_y += int64_t(col_low) * stride_col_y;
+        offset_y += col_low * stride_col_y;
     } else {
         offset_y += col_low * (sizeof(block_q8_1_mmq) / sizeof(int));
     }
@@ -659,7 +659,7 @@ static __global__ void mul_mat_q(
 
     const int tile_x_i_max = nrows_x - it*I - 1;
 
-    const int64_t offset_x = int64_t(fastdiv(wt, sample_ratio))*stride_sample_x + int64_t(fastdiv(zt, channel_ratio))*stride_channel_x + int64_t(it)*I*stride_row_x;
+    const int offset_x = fastdiv(wt, sample_ratio)*stride_sample_x + fastdiv(zt, channel_ratio)*stride_channel_x + it*I*stride_row_x;
 
     const float * x_scale_tile = x_scale && ids_dst ? x_scale + zt : x_scale;
 

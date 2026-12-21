@@ -11,10 +11,10 @@
 template <typename src_t>
 static __global__ void copy_mmq_f32(
         const src_t * __restrict__ src, const int32_t * __restrict__ ids_src1, float * __restrict__ dst,
-        const int64_t ne00, const int64_t s01, const int64_t s02, const int64_t s03,
-        const int64_t ne00_padded, const int64_t ne01, const int64_t ne02, const int64_t n_rows_valid) {
-    const int64_t row = blockIdx.x;
-    const int64_t k   = int64_t(blockIdx.y) * blockDim.x + threadIdx.x;
+        const int ne00, const int s01, const int s02, const int s03,
+        const int ne00_padded, const int ne01, const int ne02, const int n_rows_valid) {
+    const int row = blockIdx.x;
+    const int k   = blockIdx.y * blockDim.x + threadIdx.x;
     if (k >= ne00_padded) {
         return;
     }
@@ -22,13 +22,13 @@ static __global__ void copy_mmq_f32(
     float val = 0.0f;
     if (row < n_rows_valid && k < ne00) {
         if (ids_src1) {
-            const int64_t src_row = ids_src1[row];
+            const int src_row = ids_src1[row];
             val = ggml_cuda_cast<float>(src[src_row*s01 + k]);
         } else {
-            const int64_t i01 = row % ne01;
-            const int64_t rem = row / ne01;
-            const int64_t i02 = rem % ne02;
-            const int64_t i03 = rem / ne02;
+            const int i01 = row % ne01;
+            const int rem = row / ne01;
+            const int i02 = rem % ne02;
+            const int i03 = rem / ne02;
             val = ggml_cuda_cast<float>(src[i03*s03 + i02*s02 + i01*s01 + k]);
         }
     }
@@ -38,9 +38,9 @@ static __global__ void copy_mmq_f32(
 
 static void copy_mmq_f32_cuda(
         const void * src, const ggml_type type_src, const int32_t * ids_src1, float * dst,
-        const int64_t ne00, const int64_t s01, const int64_t s02, const int64_t s03,
-        const int64_t ne00_padded, const int64_t ne01, const int64_t ne02,
-        const int64_t n_rows_valid, const int64_t n_rows_total, cudaStream_t stream) {
+        const int ne00, const int s01, const int s02, const int s03,
+        const int ne00_padded, const int ne01, const int ne02,
+        const int n_rows_valid, const int n_rows_total, cudaStream_t stream) {
     constexpr int block_size = 256;
     const dim3 block_dims(block_size, 1, 1);
     const dim3 block_nums(n_rows_total, (ne00_padded + block_size - 1) / block_size, 1);
@@ -530,6 +530,38 @@ void ggml_cuda_mul_mat_q(
         ntj, J_best, fusion_device};
 
     ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1);
+}
+
+bool ggml_cuda_mmq_f32_indices_fit_int32(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids) {
+    const size_t ts0 = ggml_type_size(src0->type);
+    const size_t ts1 = ggml_type_size(src1->type);
+
+    const int64_t ne00_padded = GGML_PAD(src0->ne[0], MMQ_TILE_NE_K);
+    const int64_t max_idx_x =
+        (src0->ne[3] - 1) * (int64_t) (src0->nb[3] / ts0) +
+        (src0->ne[2] - 1) * (int64_t) (src0->nb[2] / ts0) +
+        (src0->ne[1] - 1) * (int64_t) (src0->nb[1] / ts0) +
+        ne00_padded;
+    if (max_idx_x > INT_MAX) {
+        return false;
+    }
+
+    const int64_t max_idx_y_direct =
+        (src1->ne[3] - 1) * (int64_t) (src1->nb[3] / ts1) +
+        (src1->ne[2] - 1) * (int64_t) (src1->nb[2] / ts1) +
+        (src1->ne[1] - 1) * (int64_t) (src1->nb[1] / ts1) +
+        ne00_padded;
+    if (max_idx_y_direct > INT_MAX) {
+        return false;
+    }
+
+    const int64_t n_rows_y = ids ? src1->ne[2] * ids->ne[0] : src1->ne[3] * src1->ne[2] * src1->ne[1];
+    const int64_t max_idx_y_padded = (n_rows_y + 127) * ne00_padded;
+    if (max_idx_y_padded > INT_MAX) {
+        return false;
+    }
+
+    return true;
 }
 
 bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t n_experts) {
