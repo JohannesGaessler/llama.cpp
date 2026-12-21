@@ -335,16 +335,15 @@ struct mmq_args {
     int64_t ntj;
     int J_best; // Tile width in ne11(dense)/ne12(MoE) direction to use for optimal performance.
     ggml_cuda_mm_fusion_args_device fusion = {}; // gate != nullptr selects the fused gate/up/GLU path
-    ggml_type type_y = GGML_TYPE_F32; // Unquantized src1 type (used when type_x == GGML_TYPE_F32).
-    const int32_t * ids_src1 = nullptr; // Forward src1 row map for MoE without quantization (used when type_x == GGML_TYPE_F32).
-    int64_t stride_col_y = 0; // Column stride of unquantized src1 in elements (used when type_x == GGML_TYPE_F32).
+    int64_t stride_col_y = 0; // Column stride of FP32 src1 in elements (used when type_x == GGML_TYPE_F32).
 };
 
 static size_t mmq_get_nbytes_shared(const ggml_cuda_mmq_config & config, const int cc) {
-    const bool is_f32 = config.sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_F32;
-    const size_t nbs_ids = (is_f32 ? 2 : 1) * config.J * sizeof(int);
+    const size_t nbs_ids = config.J*sizeof(int);
     const size_t nbs_x = ggml_cuda_mmq_get_nbytes_shared_x(config, cc);
-    const size_t nbs_y = is_f32 ? config.J * MMQ_TILE_NE_K * sizeof(float) : config.J * sizeof(block_q8_1_mmq);
+    const size_t nbs_y = config.sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_F32 ?
+        config.J * MMQ_TILE_NE_K * sizeof(float) :
+        config.J * sizeof(block_q8_1_mmq);
     return nbs_ids + nbs_x + GGML_PAD(nbs_y, config.nthreads*sizeof(int));
 }
 
