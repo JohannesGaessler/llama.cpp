@@ -9,6 +9,9 @@
 
 static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream, const ggml_prec prec_src1) {
     switch (args.type_x) {
+        case GGML_TYPE_F32:
+            mul_mat_q_case<GGML_TYPE_F32, GGML_PREC_UNDEFINED>(ctx, args, stream);
+            break;
         case GGML_TYPE_Q1_0:
             mul_mat_q_case<GGML_TYPE_Q1_0, GGML_PREC_Q8>(ctx, args, stream);
             break;
@@ -134,6 +137,9 @@ bool ggml_cuda_mmq_prec_src1_supported(const ggml_prec prec_requested) {
 // src1 is quantized to Q8_1 unless the FP4 types can use 4-bit activations, in which case they
 // default to the native W4A4 instructions on Blackwell.
 ggml_prec ggml_cuda_mmq_get_prec_src1(const ggml_type type, const ggml_prec prec_requested, const int cc) {
+    if (type == GGML_TYPE_F32) {
+        return GGML_PREC_UNDEFINED;
+    }
     GGML_ASSERT(ggml_cuda_mmq_prec_src1_supported(prec_requested));
     const ggml_prec prec = ggml_cuda_mmq_get_prec(prec_requested);
 
@@ -286,6 +292,22 @@ void ggml_cuda_mul_mat_q(
     if (!ids) {
         const int ntj = (ne1 + J_best - 1) / J_best;
 
+        if (src0->type == GGML_TYPE_F32) {
+            const int64_t s11 = src1->nb[1] / ts_src1;
+            const int64_t s12 = src1->nb[2] / ts_src1;
+            const int64_t s13 = src1->nb[3] / ts_src1;
+
+            const mmq_args args = {
+                src0_d, src0->type, (const int *) src1->data, nullptr, nullptr, dst_d, dst->type,
+                nullptr,
+                ne00, ne01, ne1, s01, ne11, s1,
+                ne02, ne12, s02, s12, s2,
+                ne03, ne13, s03, s13, s3,
+                ntj, J_best, fusion_device, src1->type, nullptr, s11};
+            ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1);
+            return;
+        }
+
         const size_t nbytes_src1_q8_1 = ne13*ne12 * ne11*ne10_padded * y_block_size/y_values_per_block + src1_q8_1_padding;
         ggml_cuda_pool_alloc<char> src1_q8_1(ctx.pool(), nbytes_src1_q8_1);
         ggml_cuda_pool_alloc<float> src1_scale(ctx.pool());
@@ -344,7 +366,8 @@ void ggml_cuda_mul_mat_q(
 
     // gate/up activations are broadcast across experts (ne11 == 1): quantize each token once and
     // scatter to its slots. ids_src1 then holds the inverse map (token slot -> compact row).
-    const bool dedup_bcast = ne11 == 1 && n_expert_used > 1;
+    // For F32 we skip quantization and read directly from src1 using the forward map in ids_src1.
+    const bool dedup_bcast = src0->type != GGML_TYPE_F32 && ne11 == 1 && n_expert_used > 1;
 
     {
         GGML_ASSERT(ids->nb[0] == ggml_element_size(ids));
@@ -354,6 +377,23 @@ void ggml_cuda_mul_mat_q(
         ggml_cuda_launch_mm_ids_helper((const int32_t *) ids->data, ids_src1.get(), ids_dst.get(), tile_spec.get(),
             ne02, ne12, n_expert_used, ne11, J_best, si1, sis1, /*write_inverse =*/ dedup_bcast, dst_d, ne0, s1, s2, dst->type, stream);
         CUDA_CHECK(cudaGetLastError());
+    }
+
+    if (src0->type == GGML_TYPE_F32) {
+        const int64_t s11 = src1->nb[1] / ts_src1;
+        const int64_t s12 = src1->nb[2] / ts_src1;
+        const int64_t s13 = src1->nb[3] / ts_src1;
+
+        const mmq_args args = {
+            src0_d, src0->type, (const int *) src1->data, ids_dst.get(), tile_spec.get(), dst_d, dst->type,
+            nullptr,
+            ne00, ne01, ne_get_rows, s01, ne_get_rows, s1,
+            ne02,    1, s02, s12, s2,
+            ne03, ne13, s03, s13, s3,
+            ntj, J_best, fusion_device, src1->type, ids_src1.get(), s11};
+
+        ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1);
+        return;
     }
 
     const size_t nbytes_src1_q8_1 = ne12*n_expert_used*ne10_padded * y_block_size/y_values_per_block + src1_q8_1_padding;
@@ -417,6 +457,9 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
     bool mmq_supported;
 
     switch (type) {
+        case GGML_TYPE_F32:
+            mmq_supported = ampere_mma_available(cc);
+            break;
         case GGML_TYPE_Q1_0:
         case GGML_TYPE_Q2_0:
         case GGML_TYPE_Q4_0:

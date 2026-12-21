@@ -7,6 +7,71 @@
 
 using namespace ggml_cuda_mma;
 
+template <ggml_type type, int J, bool fallback>
+static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f32(
+        const int * __restrict__ x, const int * __restrict__ y, float * __restrict__ sum, const int k00) {
+    GGML_UNUSED(k00);
+#ifdef AMPERE_MMA_AVAILABLE
+    typedef tile<16, 8, float> tile_A;
+    typedef tile< 8, 8, float> tile_B;
+    typedef tile<16, 8, float> tile_C;
+
+    constexpr int sram_stride   = MMQ_TILE_NE_K;
+    constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, GGML_PREC_UNDEFINED);
+    constexpr int ntx           = rows_per_warp / tile_C::I; // Number of x minitiles per warp.
+
+    const float * xf = (const float *) x;
+    const float * yf = (const float *) y;
+
+    const int i0     = (threadIdx.y / ntx) * rows_per_warp;
+    const int j_warp = (threadIdx.y % ntx) * tile_C::J;
+
+    tile_A A[ntx][MMQ_TILE_NE_K / tile_A::J];
+
+#pragma unroll
+    for (int n = 0; n < ntx; ++n) {
+#pragma unroll
+        for (int k0 = 0; k0 < MMQ_TILE_NE_K; k0 += tile_A::J) {
+            load_ldmatrix_swizzled<sram_stride>(A[n][k0 / tile_A::J], xf, (i0 + n*tile_A::I)*sram_stride + k0);
+        }
+    }
+
+#pragma unroll
+    for (int j0 = 0; j0 < J; j0 += ntx*tile_C::J) {
+        tile_C C[ntx];
+#pragma unroll
+        for (int n = 0; n < ntx; ++n) {
+#pragma unroll
+            for (int l = 0; l < tile_C::ne; ++l) {
+                C[n].x[l] = sum[(j0/tile_C::J + n)*tile_C::ne + l];
+            }
+        }
+
+#pragma unroll
+        for (int k0 = 0; k0 < MMQ_TILE_NE_K; k0 += tile_B::J) {
+            tile_B B;
+            load_ldmatrix_swizzled<sram_stride>(B, yf, (j0 + j_warp)*sram_stride + k0);
+
+#pragma unroll
+            for (int n = 0; n < ntx; ++n) {
+                mma(C[n], A[n][k0 / tile_A::J], B);
+            }
+        }
+
+#pragma unroll
+        for (int n = 0; n < ntx; ++n) {
+#pragma unroll
+            for (int l = 0; l < tile_C::ne; ++l) {
+                sum[(j0/tile_C::J + n)*tile_C::ne + l] = C[n].x[l];
+            }
+        }
+    }
+#else
+    GGML_UNUSED_VARS(x, y, sum);
+    NO_DEVICE_CODE;
+#endif // AMPERE_MMA_AVAILABLE
+}
+
 template <ggml_type type, int J, bool fallback> static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q4_0_q8_1(
         const int * __restrict__ x, const int * __restrict__ y, float * __restrict__ sum, const int k00) {
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();

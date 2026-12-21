@@ -3,8 +3,76 @@
 #include "common-float.cuh"
 #include "common-reduce.cuh"
 
+#include "mma.cuh"
 #include "mmq-config.cuh"
 #include "quantize-unpack.cuh"
+
+template <int J, bool fallback>
+static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_f32(
+        const char * __restrict__ x, int * __restrict__ x_tile,
+        const int64_t offset_x, const int kb0, const int kb0_stop, const int i_max, const int stride) {
+    constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(GGML_TYPE_F32, J, fallback, GGML_PREC_UNDEFINED) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(GGML_TYPE_F32, J, fallback, GGML_PREC_UNDEFINED);
+    constexpr int sram_stride = MMQ_TILE_NE_K;
+
+    static_assert(warp_size == MMQ_TILE_NE_K, "F32 MMQ assumes warp_size == 32");
+
+    const float * xf  = (const float *) x + offset_x;
+    float       * x_s = (float *) x_tile;
+
+    const int  k       = threadIdx.x;
+    const bool k_valid = kb0 + k < kb0_stop;
+
+#pragma unroll
+    for (int i0 = 0; i0 < I; i0 += nwarps) {
+        const int i         = i0 + threadIdx.y;
+        const int i_clamped = fallback ? min(i, i_max) : i;
+
+        const float    val    = k_valid ? xf[int64_t(i_clamped)*stride + kb0 + k] : 0.0f;
+        const uint32_t offset = i * sram_stride + k;
+        x_s[ggml_cuda_mma::swizzle<sram_stride, float>(offset, i)] = val;
+    }
+}
+
+template <int J, bool fallback>
+static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_y_f32(
+        const void * __restrict__ y, const ggml_type type_y, const int32_t * __restrict__ ids_src1_shared,
+        int * __restrict__ y_tile, const int kb0, const int kb0_stop, const int j_sup, const int stride_col_y) {
+    constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(GGML_TYPE_F32, J, fallback, GGML_PREC_UNDEFINED) / warp_size;
+    constexpr int sram_stride = MMQ_TILE_NE_K;
+
+    static_assert(warp_size == MMQ_TILE_NE_K, "F32 MMQ assumes warp_size == 32");
+
+    float * y_s = (float *) y_tile;
+
+    const int  k       = threadIdx.x;
+    const bool k_valid = kb0 + k < kb0_stop;
+
+#pragma unroll
+    for (int j0 = 0; j0 < J; j0 += nwarps) {
+        const int j = j0 + threadIdx.y;
+        if constexpr (J % nwarps != 0) {
+            if (j >= J) {
+                break;
+            }
+        }
+
+        float val = 0.0f;
+        if (j < j_sup && k_valid) {
+            const int64_t row_y = ids_src1_shared ? int64_t(ids_src1_shared[j]) : int64_t(j);
+            if (type_y == GGML_TYPE_F32) {
+                val = ((const float *) y)[row_y*stride_col_y + kb0 + k];
+            } else {
+                val = ggml_cuda_cast<float>(((const nv_bfloat16 *) y)[row_y*stride_col_y + kb0 + k]);
+            }
+        }
+
+        const uint32_t offset = j * sram_stride + k;
+        y_s[ggml_cuda_mma::swizzle<sram_stride, float>(offset, j)] = val;
+    }
+}
 
 // Fused gate/up/GLU: the weight tile alternates chunks of this many up and gate rows, so rows r and r + 8 of an MMA tile (same thread) pair up.
 static constexpr int GGML_CUDA_MMQ_FUSION_ROWS = 8;

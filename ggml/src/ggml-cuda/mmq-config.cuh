@@ -9,6 +9,7 @@
 #define MMQ_DP4A_MAX_BATCH_SIZE 64 // Max. batch size to use for dp4a MMQ kernels when FP16 tensor cores are available.
 #define MMQ_ITER_K             256
 #define MMQ_ITER_K_FP4         512
+#define MMQ_ITER_K_F32          32
 #define MMQ_NWARPS               8
 
 // Decouple shared memory tile sizes from WARP_SIZE to allow for different warp sizes.
@@ -25,6 +26,7 @@
 #define MMQ_TILE_Y_FP4_K MMQ_TILE_Y_K
 
 enum ggml_cuda_mmq_sram_layout {
+    GGML_CUDA_MMQ_SRAM_LAYOUT_F32,
     GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_0,
     GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_1,
     GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0,
@@ -37,6 +39,8 @@ enum ggml_cuda_mmq_sram_layout {
 
 static constexpr __host__ __device__ int ggml_cuda_mmq_get_sram_stride_base(ggml_cuda_mmq_sram_layout sram_layout) {
     switch (sram_layout) {
+        case GGML_CUDA_MMQ_SRAM_LAYOUT_F32:
+            return MMQ_TILE_NE_K;
         case GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_0:
             return MMQ_TILE_NE_K + MMQ_TILE_NE_K/QI4_0;
         case GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_1:
@@ -59,12 +63,18 @@ static constexpr __host__ __device__ int ggml_cuda_mmq_get_sram_stride_base(ggml
 }
 
 static __host__ int ggml_cuda_mmq_get_sram_padding(const ggml_cuda_mmq_sram_layout sram_layout, const int cc) {
+    if (sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_F32) {
+        return 0;
+    }
     return (GGML_CUDA_CC_IS_NVIDIA(cc) && ggml_cuda_highest_compiled_arch(cc) < GGML_CUDA_CC_VOLTA) ||
         GGML_CUDA_CC_IS_RDNA1(cc) || GGML_CUDA_CC_IS_RDNA2(cc) ||
         sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_0 || sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_1 ? 1 : 4;
 }
 
 static constexpr __device__ int ggml_cuda_mmq_get_sram_padding(const ggml_cuda_mmq_sram_layout sram_layout) {
+    if (sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_F32) {
+        return 0;
+    }
 #if (!defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && __CUDA_ARCH__ < GGML_CUDA_CC_VOLTA) || defined(RDNA1) || defined(RDNA2)
     GGML_UNUSED(sram_layout);
     return 1;
@@ -74,6 +84,9 @@ static constexpr __device__ int ggml_cuda_mmq_get_sram_padding(const ggml_cuda_m
 }
 
 static constexpr __host__ __device__ int ggml_cuda_mmq_calc_sram_stride(ggml_cuda_mmq_sram_layout sram_layout, int padding) {
+    if (padding == 0) {
+        return ggml_cuda_mmq_get_sram_stride_base(sram_layout);
+    }
     return ((ggml_cuda_mmq_get_sram_stride_base(sram_layout) + padding - 1) / (2*padding)) * (2*padding) + padding;
 }
 
@@ -123,7 +136,7 @@ struct ggml_cuda_mmq_config {
         static_assert(                          (occupancy_)      <=   8, "bad occupancy");                                               \
         static_assert((I_)        %  32 == 0,                             "bad I");                                                       \
         static_assert((J_)        %   8 == 0 && (J_)              <= 128, "bad J");                                                       \
-        static_assert((K_vram_)   % 256 == 0,                             "bad K_vram");                                                  \
+        static_assert((type_) == GGML_TYPE_F32 ? (K_vram_) % 32 == 0 : (K_vram_) % 256 == 0, "bad K_vram");                               \
         return ggml_cuda_mmq_config((type_), (nthreads_), (occupancy_), (I_), (J_), (sram_layout_), (K_vram_), (stream_k_), (fallback_)); \
     }                                                                                                                                     \
 
@@ -322,12 +335,16 @@ struct mmq_args {
     int64_t ntj;
     int J_best; // Tile width in ne11(dense)/ne12(MoE) direction to use for optimal performance.
     ggml_cuda_mm_fusion_args_device fusion = {}; // gate != nullptr selects the fused gate/up/GLU path
+    ggml_type type_y = GGML_TYPE_F32; // Unquantized src1 type (used when type_x == GGML_TYPE_F32).
+    const int32_t * ids_src1 = nullptr; // Forward src1 row map for MoE without quantization (used when type_x == GGML_TYPE_F32).
+    int64_t stride_col_y = 0; // Column stride of unquantized src1 in elements (used when type_x == GGML_TYPE_F32).
 };
 
 static size_t mmq_get_nbytes_shared(const ggml_cuda_mmq_config & config, const int cc) {
-    const size_t nbs_ids = config.J*sizeof(int);
+    const bool is_f32 = config.sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_F32;
+    const size_t nbs_ids = (is_f32 ? 2 : 1) * config.J * sizeof(int);
     const size_t nbs_x = ggml_cuda_mmq_get_nbytes_shared_x(config, cc);
-    const size_t nbs_y = config.J * (sizeof(block_q8_1_mmq));
+    const size_t nbs_y = is_f32 ? config.J * MMQ_TILE_NE_K * sizeof(float) : config.J * sizeof(block_q8_1_mmq);
     return nbs_ids + nbs_x + GGML_PAD(nbs_y, config.nthreads*sizeof(int));
 }
 
@@ -337,9 +354,14 @@ void mul_mat_q_case(ggml_backend_cuda_context & ctx, const mmq_args & args, cuda
 #define DECL_MMQ_CASE(type)                                                        \
     template void mul_mat_q_case<type, GGML_PREC_Q8>(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream)
 
+#define DECL_MMQ_CASE_F32()                                                        \
+    template void mul_mat_q_case<GGML_TYPE_F32, GGML_PREC_UNDEFINED>(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream)
+
 // FP4 variant: uses native FP4 MMA instead of keeping src1 at Q8_1.
 #define DECL_MMQ_CASE_W4A4(type)                                                   \
     template void mul_mat_q_case<type, GGML_PREC_Q4>(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream)
+
+extern DECL_MMQ_CASE_F32();
 
 extern DECL_MMQ_CASE(GGML_TYPE_Q1_0);
 extern DECL_MMQ_CASE(GGML_TYPE_Q2_0);

@@ -6,6 +6,13 @@ template <ggml_type type>
 struct ggml_cuda_type_traits;
 
 template<>
+struct ggml_cuda_type_traits<GGML_TYPE_F32> {
+    static constexpr int qk = 1;
+    static constexpr int qr = 1;
+    static constexpr int bs = sizeof(float);
+};
+
+template<>
 struct ggml_cuda_type_traits<GGML_TYPE_F16> {
     static constexpr int qk = 1;
     static constexpr int qr = 1;
