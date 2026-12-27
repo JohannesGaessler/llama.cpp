@@ -596,7 +596,7 @@ bool ggml_cuda_mmq_float_indices_fit_int32(const ggml_tensor * src0, const ggml_
 
     const int64_t n_rows_y = ids ? src1->ne[2] * ids->ne[0] : src1->ne[3] * src1->ne[2] * src1->ne[1];
     const int64_t max_idx_y_padded = (n_rows_y + 127) * ne00_padded;
-    if (max_idx_y_padded > INT_MAX) {
+    if (max_idx_y_padded > INT_MAX || max_idx_y_padded * (int64_t) ts0 > INT_MAX) {
         return false;
     }
 
