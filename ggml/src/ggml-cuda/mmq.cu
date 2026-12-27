@@ -218,7 +218,7 @@ bool ggml_cuda_mmq_prec_src1_supported(const ggml_prec prec_requested) {
 // src1 is quantized to Q8_1 unless the FP4 types can use 4-bit activations, in which case they
 // default to the native W4A4 instructions on Blackwell.
 ggml_prec ggml_cuda_mmq_get_prec_src1(const ggml_type type, const ggml_prec prec_requested, const int cc) {
-    if (ggml_cuda_mmq_is_float(type)) {
+    if (type == GGML_TYPE_F32 || type == GGML_TYPE_F16 || type == GGML_TYPE_BF16) {
         return GGML_PREC_UNDEFINED;
     }
     GGML_ASSERT(ggml_cuda_mmq_prec_src1_supported(prec_requested));
@@ -373,7 +373,7 @@ void ggml_cuda_mul_mat_q(
     if (!ids) {
         const int ntj = (ne1 + J_best - 1) / J_best;
 
-        if (ggml_cuda_mmq_is_float(src0->type)) {
+        if (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16 || src0->type == GGML_TYPE_BF16) {
             const int64_t s11 = src1->nb[1] / ts_src1;
             const int64_t s12 = src1->nb[2] / ts_src1;
             const int64_t s13 = src1->nb[3] / ts_src1;
@@ -479,7 +479,7 @@ void ggml_cuda_mul_mat_q(
     // gate/up activations are broadcast across experts (ne11 == 1): quantize each token once and
     // scatter to its slots. ids_src1 then holds the inverse map (token slot -> compact row).
     // For float types we skip quantization and read directly from src1 using the forward map in ids_src1.
-    const bool dedup_bcast = !ggml_cuda_mmq_is_float(src0->type) && ne11 == 1 && n_expert_used > 1;
+    const bool dedup_bcast = src0->type != GGML_TYPE_F32 && src0->type != GGML_TYPE_F16 && src0->type != GGML_TYPE_BF16 && ne11 == 1 && n_expert_used > 1;
 
     {
         GGML_ASSERT(ids->nb[0] == ggml_element_size(ids));
@@ -491,7 +491,7 @@ void ggml_cuda_mul_mat_q(
         CUDA_CHECK(cudaGetLastError());
     }
 
-    if (ggml_cuda_mmq_is_float(src0->type)) {
+    if (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16 || src0->type == GGML_TYPE_BF16) {
         const int64_t s11 = src1->nb[1] / ts_src1;
         const int64_t s12 = src1->nb[2] / ts_src1;
         const int64_t s13 = src1->nb[3] / ts_src1;

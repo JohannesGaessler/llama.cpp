@@ -167,7 +167,7 @@ struct ggml_cuda_mmq_config {
         static_assert(                          (occupancy_)      <=   8, "bad occupancy");                                               \
         static_assert((I_)        %  32 == 0,                             "bad I");                                                       \
         static_assert((J_)        %   8 == 0 && (J_)              <= 128, "bad J");                                                       \
-        static_assert((type_) == GGML_TYPE_F32 ? (K_vram_) % 32 == 0 : (ggml_cuda_mmq_is_float(type_) ? (K_vram_) % 64 == 0 : (K_vram_) % 256 == 0), "bad K_vram"); \
+        static_assert((type_) == GGML_TYPE_F32 ? (K_vram_) % 32 == 0 : (((type_) == GGML_TYPE_F16 || (type_) == GGML_TYPE_BF16) ? (K_vram_) % 64 == 0 : (K_vram_) % 256 == 0), "bad K_vram"); \
         return ggml_cuda_mmq_config((type_), (nthreads_), (occupancy_), (I_), (J_), (sram_layout_), (K_vram_), (stream_k_), (fallback_)); \
     }                                                                                                                                     \
 

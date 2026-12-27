@@ -16,7 +16,8 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f32(
         NO_DEVICE_CODE;
         return;
     } else if constexpr (ggml_cuda_mmq_get_config(type, J, fallback, GGML_PREC_UNDEFINED).use_mma()) {
-        using pack_t = typename mmq_float_traits<type>::pack_t;
+        using pack_t = std::conditional_t<type == GGML_TYPE_F32, float,
+                       std::conditional_t<type == GGML_TYPE_F16, half2, nv_bfloat162>>;
 #if defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
         constexpr data_layout input_layout = get_input_data_layout();
         typedef tile<16,  8, pack_t, input_layout>        tile_A;
@@ -79,7 +80,8 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f32(
             }
         }
     } else {
-        using pack_t = typename mmq_float_traits<type>::pack_t;
+        using pack_t = std::conditional_t<type == GGML_TYPE_F32, float,
+                       std::conditional_t<type == GGML_TYPE_F16, half2, nv_bfloat162>>;
         constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
         constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_UNDEFINED) / warp_size;
         constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_UNDEFINED);
