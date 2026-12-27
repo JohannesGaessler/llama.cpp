@@ -570,39 +570,6 @@ void ggml_cuda_mul_mat_q(
     ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1);
 }
 
-bool ggml_cuda_mmq_float_indices_fit_int32(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids) {
-    const size_t ts0 = ggml_type_size(src0->type);
-    const size_t ts1 = ggml_type_size(src1->type);
-
-    const int vals_per_word   = src0->type == GGML_TYPE_F32 ? 1 : 2;
-    const int64_t ne00_padded = GGML_PAD(src0->ne[0], MMQ_TILE_NE_K * vals_per_word);
-    const int64_t max_idx_x =
-        (src0->ne[3] - 1) * (int64_t) (src0->nb[3] / ts0) +
-        (src0->ne[2] - 1) * (int64_t) (src0->nb[2] / ts0) +
-        (src0->ne[1] - 1) * (int64_t) (src0->nb[1] / ts0) +
-        ne00_padded;
-    if (max_idx_x > INT_MAX) {
-        return false;
-    }
-
-    const int64_t max_idx_y_direct =
-        (src1->ne[3] - 1) * (int64_t) (src1->nb[3] / ts1) +
-        (src1->ne[2] - 1) * (int64_t) (src1->nb[2] / ts1) +
-        (src1->ne[1] - 1) * (int64_t) (src1->nb[1] / ts1) +
-        ne00_padded;
-    if (max_idx_y_direct > INT_MAX) {
-        return false;
-    }
-
-    const int64_t n_rows_y = ids ? src1->ne[2] * ids->ne[0] : src1->ne[3] * src1->ne[2] * src1->ne[1];
-    const int64_t max_idx_y_padded = (n_rows_y + 127) * ne00_padded;
-    if (max_idx_y_padded > INT_MAX || max_idx_y_padded * (int64_t) ts0 > INT_MAX) {
-        return false;
-    }
-
-    return true;
-}
-
 bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t n_experts) {
 #ifdef GGML_CUDA_FORCE_CUBLAS
     return false;
@@ -611,9 +578,6 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
     bool mmq_supported;
 
     switch (type) {
-        case GGML_TYPE_F32:
-        case GGML_TYPE_F16:
-        case GGML_TYPE_BF16:
         case GGML_TYPE_Q1_0:
         case GGML_TYPE_Q2_0:
         case GGML_TYPE_Q4_0:
@@ -662,10 +626,6 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
         if (smpbo < 48 * 1024) {
             return false;
         }
-    }
-
-    if (ggml_cuda_mmq_is_float(type)) {
-        return cc != GGML_CUDA_CC_PH1;
     }
 
     // sm_80: MMQ saturates earlier than cuBLAS.
