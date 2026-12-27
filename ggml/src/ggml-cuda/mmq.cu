@@ -380,11 +380,19 @@ void ggml_cuda_mul_mat_q(
 
             const int vals_per_word = src0->type == GGML_TYPE_F32 ? 1 : 2;
             const int k_vram        = MMQ_TILE_NE_K * vals_per_word;
+            GGML_ASSERT(ne00 % k_vram == 0);
+            GGML_ASSERT(uintptr_t(src0->data) % 16 == 0);
+            GGML_ASSERT(src0->nb[1] % 16 == 0);
+            GGML_ASSERT(src0->nb[2] % 16 == 0);
+            GGML_ASSERT(src0->nb[3] % 16 == 0);
             const bool use_src1_direct =
                 src1->type == src0->type &&
                 ne10 % k_vram == 0 &&
                 ne11 % J_best == 0 &&
-                (vals_per_word == 1 || (s11 % vals_per_word == 0 && s12 % vals_per_word == 0 && s13 % vals_per_word == 0 && ggml_cuda_is_aligned(src1, 4)));
+                src1->nb[1] % 16 == 0 &&
+                src1->nb[2] % 16 == 0 &&
+                src1->nb[3] % 16 == 0 &&
+                ggml_cuda_is_aligned(src1, 16);
             ggml_cuda_pool_alloc<char> src1_float_tmp(ctx.pool());
             const int * y_ptr;
             int64_t y_s11, y_s12, y_s13;
@@ -408,6 +416,10 @@ void ggml_cuda_mul_mat_q(
                 y_s12 = ne11 * y_s11;
                 y_s13 = ne12 * y_s12;
             }
+            GGML_ASSERT(uintptr_t(y_ptr) % 16 == 0);
+            GGML_ASSERT((y_s11 * sizeof(int)) % 16 == 0);
+            GGML_ASSERT((y_s12 * sizeof(int)) % 16 == 0);
+            GGML_ASSERT((y_s13 * sizeof(int)) % 16 == 0);
 
             const mmq_args args = {
                 src0_d, src0->type, y_ptr, nullptr, nullptr, dst_d, dst->type,
@@ -498,12 +510,19 @@ void ggml_cuda_mul_mat_q(
 
         const int vals_per_word     = src0->type == GGML_TYPE_F32 ? 1 : 2;
         const int k_vram            = MMQ_TILE_NE_K * vals_per_word;
+        GGML_ASSERT(ne00 % k_vram == 0);
+        GGML_ASSERT(uintptr_t(src0->data) % 16 == 0);
+        GGML_ASSERT(src0->nb[1] % 16 == 0);
+        GGML_ASSERT(src0->nb[2] % 16 == 0);
+        GGML_ASSERT(src0->nb[3] % 16 == 0);
         const int64_t ne10_padded_f = GGML_PAD(ne10, k_vram);
         const int64_t n_rows_total  = ne_get_rows + J_best - 1;
         ggml_cuda_pool_alloc<char> src1_float_tmp(ctx.pool(), n_rows_total * ne10_padded_f * ts_src0);
         copy_mmq_float_cuda(src1->data, src1->type, ids_src1.get(), src1_float_tmp.get(), src0->type,
             ne10, s11, s12, s13, ne10_padded_f, ne_get_rows, 1, ne_get_rows, n_rows_total, stream);
         CUDA_CHECK(cudaGetLastError());
+        GGML_ASSERT(uintptr_t(src1_float_tmp.get()) % 16 == 0);
+        GGML_ASSERT(((ne10_padded_f / vals_per_word) * sizeof(int)) % 16 == 0);
 
         const mmq_args args = {
             src0_d, src0->type, (const int *) src1_float_tmp.get(), ids_dst.get(), tile_spec.get(), dst_d, dst->type,

@@ -271,7 +271,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
     if constexpr (is_float) {
         GGML_UNUSED_VARS(x_gate, load_tiles, ne_block, ncols_y, sz);
         for (int kb0 = kb0_start; kb0 < kb0_stop; kb0 += blocks_per_iter) {
-            ggml_cuda_mmq_load_tiles_f32<type, J, fallback>(x, tile_x, offset_x, kb0, kb0_stop, tile_x_i_max, stride_row_x);
+            ggml_cuda_mmq_load_tiles_f32<type, J, fallback>(x, tile_x, offset_x, kb0, tile_x_i_max, stride_row_x);
             ggml_cuda_mmq_load_tiles_y_f32<type, J, fallback>(y, tile_y, kb0, stride_col_y);
 
             __syncthreads();
