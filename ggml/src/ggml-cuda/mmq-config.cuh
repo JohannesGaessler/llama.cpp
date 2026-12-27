@@ -27,7 +27,7 @@
 #define MMQ_TILE_Y_FP4_K MMQ_TILE_Y_K
 
 enum ggml_cuda_mmq_sram_layout {
-    GGML_CUDA_MMQ_SRAM_LAYOUT_F32,
+    GGML_CUDA_MMQ_SRAM_LAYOUT_BINARY,
     GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_0,
     GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_1,
     GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0,
@@ -40,7 +40,7 @@ enum ggml_cuda_mmq_sram_layout {
 
 static constexpr __host__ __device__ int ggml_cuda_mmq_get_sram_stride_base(ggml_cuda_mmq_sram_layout sram_layout) {
     switch (sram_layout) {
-        case GGML_CUDA_MMQ_SRAM_LAYOUT_F32:
+        case GGML_CUDA_MMQ_SRAM_LAYOUT_BINARY:
             return MMQ_TILE_NE_K;
         case GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_0:
             return MMQ_TILE_NE_K + MMQ_TILE_NE_K/QI4_0;
@@ -64,7 +64,7 @@ static constexpr __host__ __device__ int ggml_cuda_mmq_get_sram_stride_base(ggml
 }
 
 static __host__ int ggml_cuda_mmq_get_sram_padding(const ggml_cuda_mmq_sram_layout sram_layout, const int cc) {
-    if (sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_F32) {
+    if (sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_BINARY) {
         return 0;
     }
     return (GGML_CUDA_CC_IS_NVIDIA(cc) && ggml_cuda_highest_compiled_arch(cc) < GGML_CUDA_CC_VOLTA) ||
@@ -73,7 +73,7 @@ static __host__ int ggml_cuda_mmq_get_sram_padding(const ggml_cuda_mmq_sram_layo
 }
 
 static constexpr __device__ int ggml_cuda_mmq_get_sram_padding(const ggml_cuda_mmq_sram_layout sram_layout) {
-    if (sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_F32) {
+    if (sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_BINARY) {
         return 0;
     }
 #if (!defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && __CUDA_ARCH__ < GGML_CUDA_CC_VOLTA) || defined(RDNA1) || defined(RDNA2)
@@ -377,7 +377,7 @@ struct mmq_args {
 static size_t mmq_get_nbytes_shared(const ggml_cuda_mmq_config & config, const int cc) {
     const size_t nbs_ids = config.J*sizeof(int);
     const size_t nbs_x = ggml_cuda_mmq_get_nbytes_shared_x(config, cc);
-    const size_t nbs_y = config.sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_F32 ?
+    const size_t nbs_y = config.sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_BINARY ?
         config.J * MMQ_TILE_NE_K * sizeof(float) :
         config.J * sizeof(block_q8_1_mmq);
     return nbs_ids + nbs_x + GGML_PAD(nbs_y, config.nthreads*sizeof(int));
