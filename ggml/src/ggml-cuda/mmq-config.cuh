@@ -10,6 +10,7 @@
 #define MMQ_ITER_K             256
 #define MMQ_ITER_K_FP4         512
 #define MMQ_ITER_K_F32          32
+#define MMQ_ITER_K_F16          64
 #define MMQ_NWARPS               8
 
 // Decouple shared memory tile sizes from WARP_SIZE to allow for different warp sizes.
@@ -121,6 +122,12 @@ struct ggml_cuda_mmq_config {
         if (type == GGML_TYPE_F32) {
             return amd_mfma_available(cc) || ampere_mma_available(cc);
         }
+        if (type == GGML_TYPE_F16) {
+            return amd_mfma_available(cc) || amd_wmma_available(cc) || turing_mma_available(cc);
+        }
+        if (type == GGML_TYPE_BF16) {
+            return amd_mfma_available(cc) || amd_wmma_available(cc) || ampere_mma_available(cc);
+        }
         return amd_mfma_available(cc) || amd_wmma_available(cc) || turing_mma_available(cc);
     }
 
@@ -131,6 +138,20 @@ struct ggml_cuda_mmq_config {
 #else
             return false;
 #endif // defined(AMD_MFMA_AVAILABLE) || defined(AMPERE_MMA_AVAILABLE)
+        }
+        if (type == GGML_TYPE_F16) {
+#if defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE)
+            return true;
+#else
+            return false;
+#endif // defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE)
+        }
+        if (type == GGML_TYPE_BF16) {
+#if defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(AMPERE_MMA_AVAILABLE)
+            return true;
+#else
+            return false;
+#endif // defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(AMPERE_MMA_AVAILABLE)
         }
 #if defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE)
         return true;
@@ -146,7 +167,7 @@ struct ggml_cuda_mmq_config {
         static_assert(                          (occupancy_)      <=   8, "bad occupancy");                                               \
         static_assert((I_)        %  32 == 0,                             "bad I");                                                       \
         static_assert((J_)        %   8 == 0 && (J_)              <= 128, "bad J");                                                       \
-        static_assert((type_) == GGML_TYPE_F32 ? (K_vram_) % 32 == 0 : (K_vram_) % 256 == 0, "bad K_vram");                               \
+        static_assert((type_) == GGML_TYPE_F32 ? (K_vram_) % 32 == 0 : (ggml_cuda_mmq_is_float(type_) ? (K_vram_) % 64 == 0 : (K_vram_) % 256 == 0), "bad K_vram"); \
         return ggml_cuda_mmq_config((type_), (nthreads_), (occupancy_), (I_), (J_), (sram_layout_), (K_vram_), (stream_k_), (fallback_)); \
     }                                                                                                                                     \
 
@@ -371,11 +392,19 @@ void mul_mat_q_case(ggml_backend_cuda_context & ctx, const mmq_args & args, cuda
 #define DECL_MMQ_CASE_F32()                                                        \
     template void mul_mat_q_case<GGML_TYPE_F32, GGML_PREC_UNDEFINED>(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream)
 
+#define DECL_MMQ_CASE_F16()                                                        \
+    template void mul_mat_q_case<GGML_TYPE_F16, GGML_PREC_UNDEFINED>(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream)
+
+#define DECL_MMQ_CASE_BF16()                                                       \
+    template void mul_mat_q_case<GGML_TYPE_BF16, GGML_PREC_UNDEFINED>(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream)
+
 // FP4 variant: uses native FP4 MMA instead of keeping src1 at Q8_1.
 #define DECL_MMQ_CASE_W4A4(type)                                                   \
     template void mul_mat_q_case<type, GGML_PREC_Q4>(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream)
 
 extern DECL_MMQ_CASE_F32();
+extern DECL_MMQ_CASE_F16();
+extern DECL_MMQ_CASE_BF16();
 
 extern DECL_MMQ_CASE(GGML_TYPE_Q1_0);
 extern DECL_MMQ_CASE(GGML_TYPE_Q2_0);

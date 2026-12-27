@@ -244,13 +244,13 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
     constexpr int              nwarps     = ggml_cuda_mmq_get_nthreads(type, J, fallback, prec_src1) / warp_size;
     constexpr int              qk         = ggml_cuda_type_traits<type>::qk;
     constexpr int              I          = ggml_cuda_mmq_get_I(type, J, fallback, prec_src1);
-    constexpr bool             is_f32     = type == GGML_TYPE_F32;
+    constexpr bool             is_float   = ggml_cuda_mmq_is_float(type);
     constexpr ggml_cuda_mmq_load_tiles_t load_tiles = ggml_cuda_mmq_get_load_tiles<type, J, fallback, prec_src1, has_fusion>();
     constexpr ggml_cuda_mmq_vec_dot_t    vec_dot    = ggml_cuda_mmq_get_vec_dot<type, J, fallback, prec_src1>();
 
     extern __shared__ int data_mul_mat_q[];
     int * tile_y = data_mul_mat_q + J;
-    int * tile_x = tile_y + GGML_PAD(J*(is_f32 ? MMQ_TILE_NE_K : MMQ_TILE_Y_K), nwarps*warp_size);
+    int * tile_x = tile_y + GGML_PAD(J*(is_float ? MMQ_TILE_NE_K : MMQ_TILE_Y_K), nwarps*warp_size);
 
 #if defined(BLACKWELL_MMA_AVAILABLE)
     // FP4 tile stores 8 blocks. src1 above Q4 uses the generic
@@ -268,11 +268,11 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
 
     constexpr int sz = sizeof(block_q8_1_mmq) / sizeof(int);
 
-    if constexpr (is_f32) {
+    if constexpr (is_float) {
         GGML_UNUSED_VARS(x_gate, load_tiles, ne_block, ncols_y, sz);
         for (int kb0 = kb0_start; kb0 < kb0_stop; kb0 += blocks_per_iter) {
-            ggml_cuda_mmq_load_tiles_f32<J, fallback>(x, tile_x, offset_x, kb0, kb0_stop, tile_x_i_max, stride_row_x);
-            ggml_cuda_mmq_load_tiles_y_f32<J, fallback>(y, tile_y, kb0, stride_col_y);
+            ggml_cuda_mmq_load_tiles_f32<type, J, fallback>(x, tile_x, offset_x, kb0, kb0_stop, tile_x_i_max, stride_row_x);
+            ggml_cuda_mmq_load_tiles_y_f32<type, J, fallback>(y, tile_y, kb0, stride_col_y);
 
             __syncthreads();
 
@@ -413,7 +413,7 @@ static __global__ void mul_mat_q(
     constexpr int nwarps    = ggml_cuda_mmq_get_nthreads(type, J, fallback, prec_src1) / warp_size;
     constexpr int qk        = ggml_cuda_type_traits<type>::qk;
     constexpr int I         = ggml_cuda_mmq_get_I(type, J, fallback, prec_src1);
-    constexpr bool is_f32   = type == GGML_TYPE_F32;
+    constexpr bool is_float = ggml_cuda_mmq_is_float(type);
 
     const uint32_t nti = (nrows_x + I - 1) / I; // Number of tiles in I direction
 
@@ -485,7 +485,7 @@ static __global__ void mul_mat_q(
             __syncthreads();
         }
 
-        if constexpr (is_f32) {
+        if constexpr (is_float) {
             offset_y += col_low * stride_col_y;
         } else {
             offset_y += col_low * (sizeof(block_q8_1_mmq)/sizeof(int));
@@ -569,7 +569,7 @@ static __global__ void mul_mat_q(
             __syncthreads();
         }
 
-        if constexpr (is_f32) {
+        if constexpr (is_float) {
             offset_y += col_low * stride_col_y;
         } else {
             offset_y += col_low * (sizeof(block_q8_1_mmq) / sizeof(int));
@@ -641,7 +641,7 @@ static __global__ void mul_mat_q(
         __syncthreads();
     }
 
-    if constexpr (is_f32) {
+    if constexpr (is_float) {
         offset_y += col_low * stride_col_y;
     } else {
         offset_y += col_low * (sizeof(block_q8_1_mmq) / sizeof(int));
