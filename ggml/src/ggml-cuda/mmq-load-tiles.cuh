@@ -18,7 +18,8 @@ static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_f32(
     constexpr int warp_size      = ggml_cuda_get_physical_warp_size();
     constexpr int nwarps         = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_UNDEFINED) / warp_size;
     constexpr int I              = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_UNDEFINED);
-    constexpr int sram_stride    = MMQ_TILE_NE_K;
+    constexpr int sram_padding   = ggml_cuda_mmq_get_sram_padding(type, J, fallback, GGML_PREC_UNDEFINED);
+    constexpr int sram_stride    = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_UNDEFINED);
     constexpr int rows_per_warp  = warp_size / chunks_per_row;
 
     static_assert(MMQ_TILE_NE_K % ints_per_cpy == 0, "float MMQ tile row must be a multiple of 16 bytes");
@@ -35,7 +36,20 @@ static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_f32(
         const int      i         = i0 + i_warp;
         const int      i_clamped = fallback ? min(i, i_max) : i;
         const uint32_t offset    = i * sram_stride + k * ints_per_cpy;
-        ggml_cuda_memcpy_1<16>(x_tile + ggml_cuda_mma::swizzle<sram_stride, int>(offset, i), (const int *) (x0 + i_clamped*stride) + k*ints_per_cpy);
+        const int    * x_src     = (const int *) (x0 + i_clamped*stride) + k*ints_per_cpy;
+        if constexpr (sram_padding == 0) {
+            ggml_cuda_memcpy_1<16>(x_tile + ggml_cuda_mma::swizzle<sram_stride, int>(offset, i), x_src);
+        } else if constexpr (sram_stride % ints_per_cpy == 0) {
+            ggml_cuda_memcpy_1<16>(x_tile + offset, x_src);
+        } else {
+            constexpr int cpy_ints = sram_stride % 2 == 0 ? 2 : 1;
+            alignas(16) int tmp[ints_per_cpy];
+            ggml_cuda_memcpy_1<16>(tmp, x_src);
+#pragma unroll
+            for (int l = 0; l < ints_per_cpy; l += cpy_ints) {
+                ggml_cuda_memcpy_1<cpy_ints * sizeof(int)>(x_tile + offset + l, tmp + l);
+            }
+        }
     }
 }
 

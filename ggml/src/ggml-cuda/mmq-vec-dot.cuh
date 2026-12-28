@@ -13,12 +13,14 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
     GGML_UNUSED(k00);
     using pack_t = std::conditional_t<type == GGML_TYPE_F32, float,
                    std::conditional_t<type == GGML_TYPE_F16, half2, nv_bfloat162>>;
-    constexpr int sram_stride = MMQ_TILE_NE_K;
+    constexpr int sram_padding = ggml_cuda_mmq_get_sram_padding(type, J, fallback, GGML_PREC_UNDEFINED);
+    constexpr int sram_stride  = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_UNDEFINED);
 
     const pack_t * xf = (const pack_t *) x;
     const pack_t * yf = (const pack_t *) y;
 
     if constexpr (ggml_cuda_mmq_get_config(type, J, fallback, GGML_PREC_UNDEFINED).use_mma()) {
+        static_assert(sram_padding == 0 || sram_stride % 4 == 0, "MMA float MMQ requires 16-byte aligned padded rows");
 #if defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
         constexpr data_layout input_layout = get_input_data_layout();
         typedef tile<16,  8, pack_t, input_layout>        tile_A;
@@ -46,7 +48,11 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
         for (int n = 0; n < ntx; ++n) {
 #pragma unroll
             for (int k0 = 0; k0 < MMQ_TILE_NE_K; k0 += tile_A::J) {
-                load_ldmatrix_swizzled<sram_stride>(A[n][k0 / tile_A::J], xf, (i0 + n*tile_A::I)*sram_stride + k0);
+                if constexpr (sram_padding == 0) {
+                    load_ldmatrix_swizzled<sram_stride>(A[n][k0 / tile_A::J], xf, (i0 + n*tile_A::I)*sram_stride + k0);
+                } else {
+                    load_ldmatrix(A[n][k0 / tile_A::J], xf + (i0 + n*tile_A::I)*sram_stride + k0, sram_stride);
+                }
             }
         }
 
@@ -58,7 +64,11 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
 #pragma unroll
             for (int k0 = 0; k0 < MMQ_TILE_NE_K; k0 += tile_B::J) {
                 tile_B B;
-                load_ldmatrix_swizzled<sram_stride>(B, yf, (j0 + j_warp)*sram_stride + k0);
+                if constexpr (sram_padding == 0) {
+                    load_ldmatrix_swizzled<sram_stride>(B, yf, (j0 + j_warp)*sram_stride + k0);
+                } else {
+                    load_ldmatrix(B, yf + (j0 + j_warp)*sram_stride + k0, sram_stride);
+                }
 
 #pragma unroll
                 for (int n = 0; n < ntx; ++n) {
@@ -70,6 +80,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
         constexpr int warp_size = ggml_cuda_get_physical_warp_size();
         constexpr int nwarps    = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_UNDEFINED) / warp_size;
         constexpr int I         = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_UNDEFINED);
+        constexpr int cpy_ne    = sram_stride % 4 == 0 ? 4 : (sram_stride % 2 == 0 ? 2 : 1);
 
 #pragma unroll
         for (int k0 = 0; k0 < MMQ_TILE_NE_K; k0 += 4) {
@@ -78,7 +89,14 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
             for (int i0 = 0; i0 < I; i0 += warp_size) {
                 const int i = i0 + threadIdx.x;
                 const uint32_t offset = i * sram_stride + k0;
-                ggml_cuda_memcpy_1<16>(x_val[i0 / warp_size], xf + ggml_cuda_mma::swizzle<sram_stride, pack_t>(offset, i));
+                if constexpr (sram_padding == 0) {
+                    ggml_cuda_memcpy_1<16>(x_val[i0 / warp_size], xf + ggml_cuda_mma::swizzle<sram_stride, pack_t>(offset, i));
+                } else {
+#pragma unroll
+                    for (int l = 0; l < 4; l += cpy_ne) {
+                        ggml_cuda_memcpy_1<cpy_ne * sizeof(pack_t)>(x_val[i0 / warp_size] + l, xf + offset + l);
+                    }
+                }
             }
 
 #pragma unroll
@@ -86,7 +104,14 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
                 const int j = j0 + threadIdx.y;
                 pack_t y_val[4];
                 const uint32_t offset = j * sram_stride + k0;
-                ggml_cuda_memcpy_1<16>(y_val, yf + ggml_cuda_mma::swizzle<sram_stride, pack_t>(offset, j));
+                if constexpr (sram_padding == 0) {
+                    ggml_cuda_memcpy_1<16>(y_val, yf + ggml_cuda_mma::swizzle<sram_stride, pack_t>(offset, j));
+                } else {
+#pragma unroll
+                    for (int l = 0; l < 4; l += cpy_ne) {
+                        ggml_cuda_memcpy_1<cpy_ne * sizeof(pack_t)>(y_val + l, yf + offset + l);
+                    }
+                }
 
 #pragma unroll
                 for (int i0 = 0; i0 < I; i0 += warp_size) {
