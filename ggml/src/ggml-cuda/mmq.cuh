@@ -76,6 +76,8 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back_mma(
 
 #if defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
     typedef tile<16, 16, int, DATA_LAYOUT_J_MAJOR> tile_C;
+#elif defined(VOLTA_MMA_AVAILABLE)
+    typedef tile<16, 16, float, DATA_LAYOUT_I_MAJOR> tile_C;
 #else
     typedef tile<16,  8, int> tile_C;
 #endif // defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)

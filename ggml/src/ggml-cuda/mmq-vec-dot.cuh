@@ -24,6 +24,10 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
         typedef tile<16,  8, pack_t, input_layout>        tile_A;
         typedef tile<16,  8, pack_t, input_layout>        tile_B;
         typedef tile<16, 16, float,  DATA_LAYOUT_J_MAJOR> tile_C;
+#elif defined(VOLTA_MMA_AVAILABLE)
+        typedef tile<16,  4, pack_t, DATA_LAYOUT_I_MAJOR>          tile_A;
+        typedef tile<16,  4, pack_t, DATA_LAYOUT_I_MAJOR_MIRRORED> tile_B;
+        typedef tile<16, 16, float,  DATA_LAYOUT_I_MAJOR>          tile_C;
 #else
         typedef tile<16, 8, pack_t> tile_A;
         typedef tile< 8, 8, pack_t> tile_B;

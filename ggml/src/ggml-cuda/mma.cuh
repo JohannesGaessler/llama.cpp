@@ -155,12 +155,15 @@ namespace ggml_cuda_mma {
         T x[ne] = {0};
 
         static constexpr __device__ bool supported() {
+            if (I == 16 && J == 16) return true;
             if (I == 32 && J ==  8) return true;
             return false;
         }
 
         static __device__ __forceinline__ int get_i(const int l) {
-            if constexpr (I == 32 && J == 8) {
+            if constexpr (I == 16 && J == 16) {
+                return ((threadIdx.x << 1) & 8) + ((threadIdx.x >> 2) & 4) + (l & 2) + (threadIdx.x & 1);
+            } else if constexpr (I == 32 && J == 8) {
 #ifdef GGML_CUDA_MMA_NO_VOLTA_PERM
                 return (((threadIdx.x % 16) / 4) * 8) + ((threadIdx.x / 16) * 4) + (l & 2) + (threadIdx.x % 2);
 #else
@@ -173,7 +176,9 @@ namespace ggml_cuda_mma {
         }
 
         static __device__ __forceinline__ int get_j(const int l) {
-            if constexpr (I == 32 && J == 8) {
+            if constexpr (I == 16 && J == 16) {
+                return (threadIdx.x & 8) + (threadIdx.x & 2) + (l & (4 + 1));
+            } else if constexpr (I == 32 && J == 8) {
                 return (threadIdx.x & 2) + (l & (4 + 1));
             } else {
                 NO_DEVICE_CODE;
@@ -280,16 +285,20 @@ namespace ggml_cuda_mma {
         static constexpr data_layout dl = DATA_LAYOUT_I_MAJOR;
 
 #if defined(VOLTA_MMA_AVAILABLE)
-        static constexpr int ne = I * J / WARP_SIZE;
+        static constexpr int ne = J;
         half2 x[ne] = {{0.0f, 0.0f}};
 
         static constexpr __device__ bool supported() {
-            if (I == 32 && J ==  4) return true;
+            if (I == 16 && (J == 4 || J == 8)) return true;
+            if (I == 32 &&  J == 4)            return true;
             return false;
         }
 
         static __device__ __forceinline__ int get_i(const int l) {
-            if constexpr (I == 32 && J == 4) {
+            GGML_UNUSED(l);
+            if constexpr (I == 16 && (J == 4 || J == 8)) {
+                return ((threadIdx.x << 1) & 8) + ((threadIdx.x >> 2) & 4) + (threadIdx.x & 3);
+            } else if constexpr (I == 32 && J == 4) {
 #ifdef GGML_CUDA_MMA_NO_VOLTA_PERM
                 return (((threadIdx.x % 16) / 4) * 8) + ((threadIdx.x / 16) * 4) + (threadIdx.x % 4);
 #else
@@ -302,7 +311,7 @@ namespace ggml_cuda_mma {
         }
 
         static __device__ __forceinline__ int get_j(const int l) {
-            if constexpr (I == 32 && J == 4) {
+            if constexpr ((I == 16 && (J == 4 || J == 8)) || (I == 32 && J == 4)) {
                 return l;
             } else {
                 NO_DEVICE_CODE;
@@ -591,18 +600,21 @@ namespace ggml_cuda_mma {
             return tile<I_, J_, float, DATA_LAYOUT_I_MAJOR_MIRRORED>::get_j(l);
         }
 #else // Volta
-        static constexpr int         ne = I * J / (WARP_SIZE/4);
+        static constexpr int         ne = J;
 
         half2 x[ne] = {{0.0f, 0.0f}};
 
         static constexpr __device__ bool supported() {
-            if (I ==  8 && J ==  4) return true;
+            if (I ==  8 &&  J == 4)            return true;
+            if (I == 16 && (J == 4 || J == 8)) return true;
             return false;
         }
 
         static __device__ __forceinline__ int get_i(const int /*l*/) {
             if constexpr (I == 8 && J == 4) {
                 return ((threadIdx.x / 16) * 4) + (threadIdx.x % 4);
+            } else if constexpr (I == 16 && (J == 4 || J == 8)) {
+                return (threadIdx.x & 8) + ((threadIdx.x >> 2) & 4) + (threadIdx.x & 3);
             } else {
                 NO_DEVICE_CODE;
                 return -1;
@@ -610,7 +622,7 @@ namespace ggml_cuda_mma {
         }
 
         static __device__ __forceinline__ int get_j(const int l) {
-            if constexpr (I == 8 && J == 4) {
+            if constexpr ((I == 8 && J == 4) || (I == 16 && (J == 4 || J == 8))) {
                 return l;
             } else {
                 NO_DEVICE_CODE;
@@ -832,6 +844,8 @@ namespace ggml_cuda_mma {
         asm volatile("ldmatrix.sync.aligned.m8n8.x2.b16 {%0, %1}, [%2];"
             : "=r"(xi[0]), "=r"(xi[1])
             : "l"(xs));
+#elif defined(VOLTA_MMA_AVAILABLE)
+        ggml_cuda_memcpy_1<4*sizeof(T)>(t.x, xs0 + t.get_i(0)*stride);
 #elif defined(AMD_WMMA_AVAILABLE)
 #ifdef RDNA3
         static_assert(dl == DATA_LAYOUT_I_MAJOR_MIRRORED, "bad data layout");
@@ -1514,6 +1528,28 @@ namespace ggml_cuda_mma {
         const tile<16, K, T2> * A16 = reinterpret_cast<const tile<16, K, T2> *>(&A);
         mma(D16[0], A16[0], B);
         mma(D16[1], A16[1], B);
+    }
+
+    template <int K>
+    static __device__ __forceinline__ void mma(
+            tile<16, 16, float> & D, const tile<16, K, half2, DATA_LAYOUT_I_MAJOR> & A,
+            const tile<16, K, half2, DATA_LAYOUT_I_MAJOR_MIRRORED> & B) {
+#if defined(VOLTA_MMA_AVAILABLE)
+        static_assert(K % 2 == 0, "bad K");
+        const int * Axi = (const int *) A.x;
+        const int * Bxi = (const int *) B.x;
+        int       * Dxi = (int       *) D.x;
+#pragma unroll
+        for (int k = 0; k < K; k += 2) {
+            asm("mma.sync.aligned.m8n8k4.row.col.f32.f16.f16.f32 "
+                "{%0, %1, %2, %3, %4, %5, %6, %7}, {%8, %9}, {%10, %11}, {%0, %1, %2, %3, %4, %5, %6, %7};"
+                : "+r"(Dxi[0]), "+r"(Dxi[1]), "+r"(Dxi[2]), "+r"(Dxi[3]), "+r"(Dxi[4]), "+r"(Dxi[5]), "+r"(Dxi[6]), "+r"(Dxi[7])
+                : "r"(Axi[k + 0]), "r"(Axi[k + 1]), "r"(Bxi[k + 0]), "r"(Bxi[k + 1]));
+        }
+#else
+        GGML_UNUSED_VARS(D, A, B);
+        NO_DEVICE_CODE;
+#endif // defined(VOLTA_MMA_AVAILABLE)
     }
 
     static __device__ __forceinline__ void mma(

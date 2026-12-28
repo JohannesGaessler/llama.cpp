@@ -127,11 +127,11 @@ struct ggml_cuda_mmq_config {
         type(type), nthreads(nthreads), occupancy(occupancy), I(I), J(J), sram_layout(sram_layout), K_vram(K_vram), stream_k(stream_k), fallback(fallback) {}
 
     constexpr __device__ int rows_per_warp() const {
-#if defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
+#if defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(VOLTA_MMA_AVAILABLE)
         return 16;
 #else
         return J >= 48 && J % 16 == 0 ? 32 : 16;
-#endif // defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
+#endif // defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(VOLTA_MMA_AVAILABLE)
     }
 
     __host__ bool use_mma(const int cc) const {
@@ -139,7 +139,7 @@ struct ggml_cuda_mmq_config {
             return amd_mfma_available(cc) || ampere_mma_available(cc);
         }
         if (type == GGML_TYPE_F16) {
-            return amd_mfma_available(cc) || amd_wmma_available(cc) || turing_mma_available(cc);
+            return amd_mfma_available(cc) || amd_wmma_available(cc) || volta_mma_available(cc) || turing_mma_available(cc);
         }
         if (type == GGML_TYPE_BF16) {
             return amd_mfma_available(cc) || amd_wmma_available(cc) || ampere_mma_available(cc);
@@ -156,11 +156,11 @@ struct ggml_cuda_mmq_config {
 #endif // defined(AMD_MFMA_AVAILABLE) || defined(AMPERE_MMA_AVAILABLE)
         }
         if (type == GGML_TYPE_F16) {
-#if defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE)
+#if defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(VOLTA_MMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE)
             return true;
 #else
             return false;
-#endif // defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE)
+#endif // defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(VOLTA_MMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE)
         }
         if (type == GGML_TYPE_BF16) {
 #if defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(AMPERE_MMA_AVAILABLE)
