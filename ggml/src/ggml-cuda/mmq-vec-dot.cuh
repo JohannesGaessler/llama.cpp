@@ -1,7 +1,6 @@
 #pragma once
 
 #include "common-math.cuh"
-#include "cp-async.cuh"
 
 #include "mmq-config.cuh"
 #include "mma.cuh"
@@ -50,31 +49,14 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
 #if !defined(AMD_MFMA_AVAILABLE) && !defined(AMD_WMMA_AVAILABLE) && !defined(VOLTA_MMA_AVAILABLE) && defined(TURING_MMA_AVAILABLE)
         if constexpr (J >= 2 * ntx * tile_C::J && J % (2 * ntx * tile_C::J) == 0) {
             constexpr int j_step = 2 * ntx * tile_C::J;
-#ifdef CP_ASYNC_AVAILABLE
-            const uint32_t xf_smem = ggml_cuda_cvta_generic_to_shared(const_cast<pack_t *>(xf));
-            const uint32_t yf_smem = ggml_cuda_cvta_generic_to_shared(const_cast<pack_t *>(yf));
-#endif // CP_ASYNC_AVAILABLE
             auto load_A = [&](tile_A * A_dst, const int k0_a) {
 #pragma unroll
                 for (int n = 0; n < ntx; ++n) {
-#ifdef CP_ASYNC_AVAILABLE
-                    const int i   = threadIdx.x % 16;
-                    const int col = (threadIdx.x / 16) * 4;
-                    int offset_ij = (i0 + n*tile_A::I + i) * sram_stride + k0_a + col;
-                    if constexpr (sram_padding == 0) {
-                        offset_ij = swizzle<sram_stride, pack_t>(offset_ij, i);
-                    }
-                    int * Ai = (int *) A_dst[n].x;
-                    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];"
-                        : "=r"(Ai[0]), "=r"(Ai[1]), "=r"(Ai[2]), "=r"(Ai[3])
-                        : "r"(xf_smem + (uint32_t) offset_ij * (uint32_t) sizeof(pack_t)));
-#else
                     if constexpr (sram_padding == 0) {
                         load_ldmatrix_swizzled<sram_stride>(A_dst[n], xf, (i0 + n*tile_A::I)*sram_stride + k0_a);
                     } else {
                         load_ldmatrix(A_dst[n], xf + (i0 + n*tile_A::I)*sram_stride + k0_a, sram_stride);
                     }
-#endif // CP_ASYNC_AVAILABLE
                 }
             };
             auto load_B_pair = [&](tile_B & B0, tile_B & B1, const int j0_b, const int k0_b) {
@@ -87,15 +69,9 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
                 }
                 int * B0i = (int *) B0.x;
                 int * B1i = (int *) B1.x;
-#ifdef CP_ASYNC_AVAILABLE
-                asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];"
-                    : "=r"(B0i[0]), "=r"(B0i[1]), "=r"(B1i[0]), "=r"(B1i[1])
-                    : "r"(yf_smem + (uint32_t) offset_ij * (uint32_t) sizeof(pack_t)));
-#else
                 asm volatile("ldmatrix.sync.aligned.m8n8.x4.b16 {%0, %1, %2, %3}, [%4];"
                     : "=r"(B0i[0]), "=r"(B0i[1]), "=r"(B1i[0]), "=r"(B1i[1])
                     : "l"(yf + offset_ij));
-#endif // CP_ASYNC_AVAILABLE
             };
 
             tile_A A_buf[2][ntx];

@@ -16,13 +16,21 @@ static __global__ void copy_mmq_float(
         const int64_t ne00, const int64_t s01, const int64_t s02, const int64_t s03,
         const int64_t ne00_padded, const uint3 ne01_fd, const uint3 ne02_fd,
         const int64_t n_rows_valid, const int64_t n_tokens, const int n_expert_used, const bool src_aligned4) {
+    static_assert(!(std::is_same_v<src_t, half> && std::is_same_v<dst_t, nv_bfloat16>) &&
+                  !(std::is_same_v<src_t, nv_bfloat16> && std::is_same_v<dst_t, half>),
+                  "conversion between FP16 and BF16 is not allowed");
     const int64_t row = blockIdx.x;
     const int64_t k0  = ((int64_t) blockIdx.y * blockDim.x + threadIdx.x) * 4;
     if (k0 >= ne00_padded) {
         return;
     }
 
-    float vals[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    alignas(16) dst_t out[4];
+#pragma unroll
+    for (int l = 0; l < 4; ++l) {
+        out[l] = ggml_cuda_cast<dst_t>(0.0f);
+    }
+
     const bool valid_src = scatter ? (row < n_tokens && k0 < ne00) : (row < n_rows_valid && k0 < ne00);
     if (valid_src) {
         int64_t src_base;
@@ -37,69 +45,61 @@ static __global__ void copy_mmq_float(
         }
         const src_t * src_row = src + src_base + k0;
         if (src_aligned4 && k0 + 4 <= ne00) {
-            if constexpr (std::is_same_v<src_t, float>) {
+            if constexpr (std::is_same_v<src_t, dst_t>) {
+                ggml_cuda_memcpy_1<4 * sizeof(src_t)>(out, src_row);
+            } else if constexpr (std::is_same_v<src_t, float>) {
                 alignas(16) float tmp[4];
                 ggml_cuda_memcpy_1<16>(tmp, src_row);
-#pragma unroll
-                for (int l = 0; l < 4; ++l) {
-                    vals[l] = tmp[l];
+                if constexpr (std::is_same_v<dst_t, half>) {
+                    half2 * out2 = (half2 *) out;
+                    out2[0] = ggml_cuda_cast<half2>(make_float2(tmp[0], tmp[1]));
+                    out2[1] = ggml_cuda_cast<half2>(make_float2(tmp[2], tmp[3]));
+                } else {
+                    nv_bfloat162 * out2 = (nv_bfloat162 *) out;
+                    out2[0] = ggml_cuda_cast<nv_bfloat162>(make_float2(tmp[0], tmp[1]));
+                    out2[1] = ggml_cuda_cast<nv_bfloat162>(make_float2(tmp[2], tmp[3]));
                 }
             } else if constexpr (std::is_same_v<src_t, half>) {
                 alignas(8) half2 tmp[2];
                 ggml_cuda_memcpy_1<8>(tmp, src_row);
                 const float2 f0 = __half22float2(tmp[0]);
                 const float2 f1 = __half22float2(tmp[1]);
-                vals[0] = f0.x; vals[1] = f0.y;
-                vals[2] = f1.x; vals[3] = f1.y;
+                out[0] = f0.x; out[1] = f0.y;
+                out[2] = f1.x; out[3] = f1.y;
             } else {
                 alignas(8) nv_bfloat162 tmp[2];
                 ggml_cuda_memcpy_1<8>(tmp, src_row);
                 const float2 f0 = ggml_cuda_cast<float2>(tmp[0]);
                 const float2 f1 = ggml_cuda_cast<float2>(tmp[1]);
-                vals[0] = f0.x; vals[1] = f0.y;
-                vals[2] = f1.x; vals[3] = f1.y;
+                out[0] = f0.x; out[1] = f0.y;
+                out[2] = f1.x; out[3] = f1.y;
             }
         } else {
 #pragma unroll
             for (int l = 0; l < 4; ++l) {
                 if (k0 + l < ne00) {
-                    vals[l] = ggml_cuda_cast<float>(src_row[l]);
+                    if constexpr (std::is_same_v<src_t, dst_t>) {
+                        out[l] = src_row[l];
+                    } else {
+                        out[l] = ggml_cuda_cast<dst_t>(ggml_cuda_cast<float>(src_row[l]));
+                    }
                 }
             }
         }
     }
 
-    auto store4 = [&](dst_t * dst_ptr) {
-        if constexpr (std::is_same_v<dst_t, float>) {
-            alignas(16) float out[4] = {vals[0], vals[1], vals[2], vals[3]};
-            ggml_cuda_memcpy_1<16>(dst_ptr, out);
-        } else if constexpr (std::is_same_v<dst_t, half>) {
-            alignas(8) half2 out[2] = {
-                ggml_cuda_cast<half2>(make_float2(vals[0], vals[1])),
-                ggml_cuda_cast<half2>(make_float2(vals[2], vals[3]))
-            };
-            ggml_cuda_memcpy_1<8>(dst_ptr, out);
-        } else {
-            alignas(8) nv_bfloat162 out[2] = {
-                ggml_cuda_cast<nv_bfloat162>(make_float2(vals[0], vals[1])),
-                ggml_cuda_cast<nv_bfloat162>(make_float2(vals[2], vals[3]))
-            };
-            ggml_cuda_memcpy_1<8>(dst_ptr, out);
-        }
-    };
-
     if constexpr (scatter) {
         if (row < n_tokens) {
             for (int slot = 0; slot < n_expert_used; ++slot) {
                 const int64_t dst_row = ids_src1[row * n_expert_used + slot];
-                store4(dst + dst_row * ne00_padded + k0);
+                ggml_cuda_memcpy_1<4 * sizeof(dst_t)>(dst + dst_row * ne00_padded + k0, out);
             }
         } else {
             const int64_t dst_row = n_rows_valid + (row - n_tokens);
-            store4(dst + dst_row * ne00_padded + k0);
+            ggml_cuda_memcpy_1<4 * sizeof(dst_t)>(dst + dst_row * ne00_padded + k0, out);
         }
     } else {
-        store4(dst + row * ne00_padded + k0);
+        ggml_cuda_memcpy_1<4 * sizeof(dst_t)>(dst + row * ne00_padded + k0, out);
     }
 }
 
@@ -123,12 +123,20 @@ static void copy_mmq_float_cuda_typed(
                 src, ids_src1, (float *) dst, ne00, s01, s02, s03, ne00_padded, ne01_fd, ne02_fd, n_rows_valid, 0, 0, src_aligned4);
             break;
         case GGML_TYPE_F16:
-            copy_mmq_float<src_t, half, false><<<block_nums, block_dims, 0, stream>>>(
-                src, ids_src1, (half *) dst, ne00, s01, s02, s03, ne00_padded, ne01_fd, ne02_fd, n_rows_valid, 0, 0, src_aligned4);
+            if constexpr (!std::is_same_v<src_t, nv_bfloat16>) {
+                copy_mmq_float<src_t, half, false><<<block_nums, block_dims, 0, stream>>>(
+                    src, ids_src1, (half *) dst, ne00, s01, s02, s03, ne00_padded, ne01_fd, ne02_fd, n_rows_valid, 0, 0, src_aligned4);
+            } else {
+                GGML_ABORT("conversion between BF16 and FP16 is not allowed");
+            }
             break;
         case GGML_TYPE_BF16:
-            copy_mmq_float<src_t, nv_bfloat16, false><<<block_nums, block_dims, 0, stream>>>(
-                src, ids_src1, (nv_bfloat16 *) dst, ne00, s01, s02, s03, ne00_padded, ne01_fd, ne02_fd, n_rows_valid, 0, 0, src_aligned4);
+            if constexpr (!std::is_same_v<src_t, half>) {
+                copy_mmq_float<src_t, nv_bfloat16, false><<<block_nums, block_dims, 0, stream>>>(
+                    src, ids_src1, (nv_bfloat16 *) dst, ne00, s01, s02, s03, ne00_padded, ne01_fd, ne02_fd, n_rows_valid, 0, 0, src_aligned4);
+            } else {
+                GGML_ABORT("conversion between FP16 and BF16 is not allowed");
+            }
             break;
         default:
             GGML_ABORT("fatal error");
@@ -154,12 +162,20 @@ static void copy_scatter_mmq_float_cuda_typed(
                 src, ids_src1_inv, (float *) dst, ne00, 0, stride_token, 0, ne00_padded, dummy_fd, dummy_fd, n_rows_valid, n_tokens, n_expert_used, src_aligned4);
             break;
         case GGML_TYPE_F16:
-            copy_mmq_float<src_t, half, true><<<block_nums, block_dims, 0, stream>>>(
-                src, ids_src1_inv, (half *) dst, ne00, 0, stride_token, 0, ne00_padded, dummy_fd, dummy_fd, n_rows_valid, n_tokens, n_expert_used, src_aligned4);
+            if constexpr (!std::is_same_v<src_t, nv_bfloat16>) {
+                copy_mmq_float<src_t, half, true><<<block_nums, block_dims, 0, stream>>>(
+                    src, ids_src1_inv, (half *) dst, ne00, 0, stride_token, 0, ne00_padded, dummy_fd, dummy_fd, n_rows_valid, n_tokens, n_expert_used, src_aligned4);
+            } else {
+                GGML_ABORT("conversion between BF16 and FP16 is not allowed");
+            }
             break;
         case GGML_TYPE_BF16:
-            copy_mmq_float<src_t, nv_bfloat16, true><<<block_nums, block_dims, 0, stream>>>(
-                src, ids_src1_inv, (nv_bfloat16 *) dst, ne00, 0, stride_token, 0, ne00_padded, dummy_fd, dummy_fd, n_rows_valid, n_tokens, n_expert_used, src_aligned4);
+            if constexpr (!std::is_same_v<src_t, half>) {
+                copy_mmq_float<src_t, nv_bfloat16, true><<<block_nums, block_dims, 0, stream>>>(
+                    src, ids_src1_inv, (nv_bfloat16 *) dst, ne00, 0, stride_token, 0, ne00_padded, dummy_fd, dummy_fd, n_rows_valid, n_tokens, n_expert_used, src_aligned4);
+            } else {
+                GGML_ABORT("conversion between FP16 and BF16 is not allowed");
+            }
             break;
         default:
             GGML_ABORT("fatal error");
@@ -198,6 +214,10 @@ static void copy_mmq_float_cuda(
         case GGML_TYPE_F32:
             copy_mmq_float_cuda_typed(
                 (const float *) src, ids_src1, dst, type_dst, ne00, s01, s02, s03, ne00_padded, ne01, ne02, n_rows_valid, n_rows_total, stream);
+            break;
+        case GGML_TYPE_F16:
+            copy_mmq_float_cuda_typed(
+                (const half *) src, ids_src1, dst, type_dst, ne00, s01, s02, s03, ne00_padded, ne01, ne02, n_rows_valid, n_rows_total, stream);
             break;
         case GGML_TYPE_BF16:
             copy_mmq_float_cuda_typed(

@@ -3,12 +3,11 @@
 #include "common-float.cuh"
 #include "common-reduce.cuh"
 
-#include "cp-async.cuh"
 #include "mma.cuh"
 #include "mmq-config.cuh"
 #include "quantize-unpack.cuh"
 
-template <ggml_type type, int J, bool fallback, bool use_cp_async = false>
+template <ggml_type type, int J, bool fallback>
 static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_f32(
         const char * __restrict__ x, int * __restrict__ x_tile,
         const int kbx0, const int i_max, const int stride) {
@@ -45,12 +44,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_f32(
         } else {
             x_dst = x_tile + offset;
         }
-        if constexpr (use_cp_async) {
-            static_assert(cpy_bytes == 16, "cp.async requires 16-byte copies");
-            cp_async_cg_16<128>(ggml_cuda_cvta_generic_to_shared(x_dst), x_src);
-        } else {
-            ggml_cuda_memcpy_1<cpy_bytes>(x_dst, x_src);
-        }
+        ggml_cuda_memcpy_1<cpy_bytes>(x_dst, x_src);
     }
 }
 
