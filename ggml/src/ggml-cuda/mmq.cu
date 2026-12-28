@@ -493,7 +493,6 @@ void ggml_cuda_mul_mat_q(
 
     // gate/up activations are broadcast across experts (ne11 == 1): quantize each token once and
     // scatter to its slots. ids_src1 then holds the inverse map (token slot -> compact row).
-    // For float types we skip quantization and read directly from src1 using the forward map in ids_src1.
     const bool dedup_bcast = src0->type != GGML_TYPE_F32 && src0->type != GGML_TYPE_F16 && src0->type != GGML_TYPE_BF16 && ne11 == 1 && n_expert_used > 1;
 
     {
