@@ -354,6 +354,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
     static_assert(!(fallback && has_fusion), "the fused gate/up path needs nrows_x % 128 == 0");
     GGML_UNUSED_VARS(x_gate, ncols_y);
 
+    constexpr ggml_cuda_mmq_config    config          = ggml_cuda_mmq_get_config(type, J, fallback, prec_src1);
     constexpr int                     warp_size       = ggml_cuda_get_physical_warp_size();
     constexpr int                     nwarps          = ggml_cuda_mmq_get_nthreads(type, J, fallback, prec_src1) / warp_size;
     constexpr int                     I               = ggml_cuda_mmq_get_I(type, J, fallback, prec_src1);
@@ -361,10 +362,18 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
     constexpr int                     sram_stride     = ggml_cuda_mmq_get_sram_stride(type, J, fallback, prec_src1);
     constexpr ggml_cuda_mmq_vec_dot_t vec_dot         = ggml_cuda_mmq_get_vec_dot<type, J, fallback, prec_src1>();
     constexpr int                     blocks_per_iter = ggml_cuda_mmq_get_K_vram(type, J, fallback, prec_src1) / ggml_cuda_mmq_qk<type>();
+#ifdef CP_ASYNC_AVAILABLE
+    constexpr bool                    has_cp_async    = true;
+#else
+    constexpr bool                    has_cp_async    = false;
+#endif // CP_ASYNC_AVAILABLE
+    constexpr int                     nstages         = ggml_cuda_mmq_get_nstages_float(config, has_cp_async, sram_padding);
 
     extern __shared__ int data_mul_mat_q[];
-    int * tile_y = data_mul_mat_q + J;
-    int * tile_x = tile_y + GGML_PAD(J*sram_stride, nwarps*warp_size);
+    int * tile_y_base = data_mul_mat_q + J;
+    constexpr int tile_y_ints = GGML_PAD(J*sram_stride, nwarps*warp_size);
+    constexpr int tile_x_ints = I * sram_stride;
+    constexpr int stage_ints  = tile_y_ints + tile_x_ints;
 
     float sum[J*I / (nwarps*warp_size)] = {0.0f};
 
@@ -379,32 +388,95 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
     const int k_y    = threadIdx.x % chunks_per_row;
     const int j_warp = threadIdx.y * rows_per_warp + threadIdx.x / chunks_per_row;
 
-    for (int kb0 = kb0_start; kb0 < kb0_stop; kb0 += blocks_per_iter) {
-        ggml_cuda_mmq_load_tiles_f32<type, J, fallback>(x, tile_x, offset_x + kb0, tile_x_i_max, stride_row_x);
-        {
-            const int * by0 = y + kb0 * MMQ_TILE_NE_K;
+    if constexpr (nstages > 1) {
 #pragma unroll
-            for (int j0 = 0; j0 < J; j0 += nwarps * rows_per_warp) {
-                const int j = j0 + j_warp;
-                if (j0 + nwarps * rows_per_warp > J && j >= J) {
-                    break;
-                }
-
-                const uint32_t offset = j * sram_stride + k_y * ints_per_cpy;
-                const int    * y_src  = by0 + j*stride_col_y + k_y*ints_per_cpy;
-                if constexpr (sram_padding == 0) {
-                    ggml_cuda_memcpy_1<cpy_bytes>(tile_y + ggml_cuda_mma::swizzle<sram_stride, int>(offset, j), y_src);
-                } else {
-                    ggml_cuda_memcpy_1<cpy_bytes>(tile_y + offset, y_src);
+        for (int s = 0; s < nstages - 1; ++s) {
+            const int kb_prefetch = kb0_start + s * blocks_per_iter;
+            if (kb_prefetch < kb0_stop) {
+                int * tile_y = tile_y_base + s * stage_ints;
+                int * tile_x = tile_y + tile_y_ints;
+                ggml_cuda_mmq_load_tiles_f32<type, J, fallback, true>(x, tile_x, offset_x + kb_prefetch, tile_x_i_max, stride_row_x);
+                const int * by0 = y + kb_prefetch * MMQ_TILE_NE_K;
+#pragma unroll
+                for (int j0 = 0; j0 < J; j0 += nwarps * rows_per_warp) {
+                    const int j = j0 + j_warp;
+                    if (j0 + nwarps * rows_per_warp > J && j >= J) {
+                        break;
+                    }
+                    const uint32_t offset = j * sram_stride + k_y * ints_per_cpy;
+                    const int    * y_src  = by0 + j*stride_col_y + k_y*ints_per_cpy;
+                    int          * y_dst  = sram_padding == 0 ? (tile_y + ggml_cuda_mma::swizzle<sram_stride, int>(offset, j)) : (tile_y + offset);
+                    cp_async_cg_16<128>(ggml_cuda_cvta_generic_to_shared(y_dst), y_src);
                 }
             }
+            cp_async_commit_group();
         }
 
-        __syncthreads();
+        int stage_read  = 0;
+        int stage_write = nstages - 1;
+        for (int kb0 = kb0_start; kb0 < kb0_stop; kb0 += blocks_per_iter) {
+            cp_async_wait_group<(nstages > 1 ? nstages - 2 : 0)>();
+            __syncthreads();
 
-        vec_dot(tile_x, tile_y, sum, 0);
+            const int kb_prefetch = kb0 + (nstages - 1) * blocks_per_iter;
+            if (kb_prefetch < kb0_stop) {
+                int * tile_y_w = tile_y_base + stage_write * stage_ints;
+                int * tile_x_w = tile_y_w + tile_y_ints;
+                ggml_cuda_mmq_load_tiles_f32<type, J, fallback, true>(x, tile_x_w, offset_x + kb_prefetch, tile_x_i_max, stride_row_x);
+                const int * by0 = y + kb_prefetch * MMQ_TILE_NE_K;
+#pragma unroll
+                for (int j0 = 0; j0 < J; j0 += nwarps * rows_per_warp) {
+                    const int j = j0 + j_warp;
+                    if (j0 + nwarps * rows_per_warp > J && j >= J) {
+                        break;
+                    }
+                    const uint32_t offset = j * sram_stride + k_y * ints_per_cpy;
+                    const int    * y_src  = by0 + j*stride_col_y + k_y*ints_per_cpy;
+                    int          * y_dst  = sram_padding == 0 ? (tile_y_w + ggml_cuda_mma::swizzle<sram_stride, int>(offset, j)) : (tile_y_w + offset);
+                    cp_async_cg_16<128>(ggml_cuda_cvta_generic_to_shared(y_dst), y_src);
+                }
+            }
+            cp_async_commit_group();
 
+            int * tile_y_r = tile_y_base + stage_read * stage_ints;
+            int * tile_x_r = tile_y_r + tile_y_ints;
+            vec_dot(tile_x_r, tile_y_r, sum, 0);
+
+            stage_read  = stage_read  + 1 == nstages ? 0 : stage_read  + 1;
+            stage_write = stage_write + 1 == nstages ? 0 : stage_write + 1;
+        }
+        cp_async_wait_all();
         __syncthreads();
+    } else {
+        int * tile_y = tile_y_base;
+        int * tile_x = tile_y + tile_y_ints;
+        for (int kb0 = kb0_start; kb0 < kb0_stop; kb0 += blocks_per_iter) {
+            ggml_cuda_mmq_load_tiles_f32<type, J, fallback>(x, tile_x, offset_x + kb0, tile_x_i_max, stride_row_x);
+            {
+                const int * by0 = y + kb0 * MMQ_TILE_NE_K;
+#pragma unroll
+                for (int j0 = 0; j0 < J; j0 += nwarps * rows_per_warp) {
+                    const int j = j0 + j_warp;
+                    if (j0 + nwarps * rows_per_warp > J && j >= J) {
+                        break;
+                    }
+
+                    const uint32_t offset = j * sram_stride + k_y * ints_per_cpy;
+                    const int    * y_src  = by0 + j*stride_col_y + k_y*ints_per_cpy;
+                    if constexpr (sram_padding == 0) {
+                        ggml_cuda_memcpy_1<cpy_bytes>(tile_y + ggml_cuda_mma::swizzle<sram_stride, int>(offset, j), y_src);
+                    } else {
+                        ggml_cuda_memcpy_1<cpy_bytes>(tile_y + offset, y_src);
+                    }
+                }
+            }
+
+            __syncthreads();
+
+            vec_dot(tile_x, tile_y, sum, 0);
+
+            __syncthreads();
+        }
     }
 
     if (fixup) {

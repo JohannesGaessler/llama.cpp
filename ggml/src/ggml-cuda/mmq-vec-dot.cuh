@@ -42,27 +42,24 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
         const int i0     = (threadIdx.y / ntx) * rows_per_warp;
         const int j_warp = (threadIdx.y % ntx) * tile_C::J;
 
-        tile_A A[ntx][MMQ_TILE_NE_K / tile_A::J];
-
-#pragma unroll
-        for (int n = 0; n < ntx; ++n) {
-#pragma unroll
-            for (int k0 = 0; k0 < MMQ_TILE_NE_K; k0 += tile_A::J) {
-                if constexpr (sram_padding == 0) {
-                    load_ldmatrix_swizzled<sram_stride>(A[n][k0 / tile_A::J], xf, (i0 + n*tile_A::I)*sram_stride + k0);
-                } else {
-                    load_ldmatrix(A[n][k0 / tile_A::J], xf + (i0 + n*tile_A::I)*sram_stride + k0, sram_stride);
-                }
-            }
-        }
-
+        static_assert(tile_A::J == tile_B::J, "tile_A and tile_B must have the same K width");
         static_assert(sizeof(tile_C) == tile_C::ne * sizeof(float), "tile_C must have no padding");
         tile_C * C = (tile_C *) sum;
 
 #pragma unroll
-        for (int j0 = 0; j0 < J; j0 += ntx*tile_C::J) {
+        for (int k0 = 0; k0 < MMQ_TILE_NE_K; k0 += tile_A::J) {
+            tile_A A[ntx];
 #pragma unroll
-            for (int k0 = 0; k0 < MMQ_TILE_NE_K; k0 += tile_B::J) {
+            for (int n = 0; n < ntx; ++n) {
+                if constexpr (sram_padding == 0) {
+                    load_ldmatrix_swizzled<sram_stride>(A[n], xf, (i0 + n*tile_A::I)*sram_stride + k0);
+                } else {
+                    load_ldmatrix(A[n], xf + (i0 + n*tile_A::I)*sram_stride + k0, sram_stride);
+                }
+            }
+
+#pragma unroll
+            for (int j0 = 0; j0 < J; j0 += ntx*tile_C::J) {
                 tile_B B;
                 if constexpr (sram_padding == 0) {
                     load_ldmatrix_swizzled<sram_stride>(B, yf, (j0 + j_warp)*sram_stride + k0);
@@ -72,7 +69,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
 
 #pragma unroll
                 for (int n = 0; n < ntx; ++n) {
-                    mma(C[j0/tile_C::J + n], A[n][k0 / tile_A::J], B);
+                    mma(C[j0/tile_C::J + n], A[n], B);
                 }
             }
         }
@@ -83,7 +80,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
         constexpr int cpy_bytes = sram_padding % 4 == 0 ? 16 : 4;
         constexpr int cpy_ne    = cpy_bytes / sizeof(pack_t);
 
-#pragma unroll
+// #pragma unroll
         for (int k0 = 0; k0 < MMQ_TILE_NE_K; k0 += cpy_ne) {
             alignas(cpy_bytes) pack_t x_val[I / warp_size][cpy_ne];
 #pragma unroll

@@ -1,5 +1,7 @@
 #include "common-arch.cuh"
 #include "common-context.cuh"
+#include "common-fastdiv.cuh"
+#include "common-math.cuh"
 #include "convert.cuh"
 #include "mmq-config.cuh"
 #include "quantize.cuh"
@@ -12,28 +14,74 @@ template <typename src_t, typename dst_t>
 static __global__ void copy_mmq_float(
         const src_t * __restrict__ src, const int32_t * __restrict__ ids_src1, dst_t * __restrict__ dst,
         const int64_t ne00, const int64_t s01, const int64_t s02, const int64_t s03,
-        const int64_t ne00_padded, const int64_t ne01, const int64_t ne02, const int64_t n_rows_valid) {
+        const int64_t ne00_padded, const uint3 ne01_fd, const uint3 ne02_fd, const int64_t n_rows_valid, const bool src_aligned4) {
     const int64_t row = blockIdx.x;
-    const int64_t k   = (int64_t) blockIdx.y * blockDim.x + threadIdx.x;
-    if (k >= ne00_padded) {
+    const int64_t k0  = ((int64_t) blockIdx.y * blockDim.x + threadIdx.x) * 4;
+    if (k0 >= ne00_padded) {
         return;
     }
 
-    float val = 0.0f;
-    if (row < n_rows_valid && k < ne00) {
+    float vals[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    if (row < n_rows_valid && k0 < ne00) {
+        int64_t src_base;
         if (ids_src1) {
-            const int64_t src_row = ids_src1[row];
-            val = ggml_cuda_cast<float>(src[src_row*s01 + k]);
+            src_base = (int64_t) ids_src1[row] * s01;
         } else {
-            const int64_t i01 = row % ne01;
-            const int64_t rem = row / ne01;
-            const int64_t i02 = rem % ne02;
-            const int64_t i03 = rem / ne02;
-            val = ggml_cuda_cast<float>(src[i03*s03 + i02*s02 + i01*s01 + k]);
+            const uint2 d1 = fast_div_modulo((uint32_t) row, ne01_fd);
+            const uint2 d2 = fast_div_modulo(d1.x, ne02_fd);
+            src_base = (int64_t) d2.x * s03 + (int64_t) d2.y * s02 + (int64_t) d1.y * s01;
+        }
+        const src_t * src_row = src + src_base + k0;
+        if (src_aligned4 && k0 + 4 <= ne00) {
+            if constexpr (std::is_same_v<src_t, float>) {
+                alignas(16) float tmp[4];
+                ggml_cuda_memcpy_1<16>(tmp, src_row);
+#pragma unroll
+                for (int l = 0; l < 4; ++l) {
+                    vals[l] = tmp[l];
+                }
+            } else if constexpr (std::is_same_v<src_t, half>) {
+                alignas(8) half2 tmp[2];
+                ggml_cuda_memcpy_1<8>(tmp, src_row);
+                const float2 f0 = __half22float2(tmp[0]);
+                const float2 f1 = __half22float2(tmp[1]);
+                vals[0] = f0.x; vals[1] = f0.y;
+                vals[2] = f1.x; vals[3] = f1.y;
+            } else {
+                alignas(8) nv_bfloat162 tmp[2];
+                ggml_cuda_memcpy_1<8>(tmp, src_row);
+                const float2 f0 = ggml_cuda_cast<float2>(tmp[0]);
+                const float2 f1 = ggml_cuda_cast<float2>(tmp[1]);
+                vals[0] = f0.x; vals[1] = f0.y;
+                vals[2] = f1.x; vals[3] = f1.y;
+            }
+        } else {
+#pragma unroll
+            for (int l = 0; l < 4; ++l) {
+                if (k0 + l < ne00) {
+                    vals[l] = ggml_cuda_cast<float>(src_row[l]);
+                }
+            }
         }
     }
 
-    dst[row*ne00_padded + k] = ggml_cuda_cast<dst_t>(val);
+    dst_t * dst_ptr = dst + row * ne00_padded + k0;
+    if constexpr (std::is_same_v<dst_t, float>) {
+        alignas(16) float out[4] = {vals[0], vals[1], vals[2], vals[3]};
+        ggml_cuda_memcpy_1<16>(dst_ptr, out);
+    } else if constexpr (std::is_same_v<dst_t, half>) {
+        alignas(8) half2 out[2] = {
+            ggml_cuda_cast<half2>(make_float2(vals[0], vals[1])),
+            ggml_cuda_cast<half2>(make_float2(vals[2], vals[3]))
+        };
+        ggml_cuda_memcpy_1<8>(dst_ptr, out);
+    } else {
+        alignas(8) nv_bfloat162 out[2] = {
+            ggml_cuda_cast<nv_bfloat162>(make_float2(vals[0], vals[1])),
+            ggml_cuda_cast<nv_bfloat162>(make_float2(vals[2], vals[3]))
+        };
+        ggml_cuda_memcpy_1<8>(dst_ptr, out);
+    }
 }
 
 template <typename src_t>
@@ -42,21 +90,26 @@ static void copy_mmq_float_cuda_typed(
         const int64_t ne00, const int64_t s01, const int64_t s02, const int64_t s03,
         const int64_t ne00_padded, const int64_t ne01, const int64_t ne02,
         const int64_t n_rows_valid, const int64_t n_rows_total, cudaStream_t stream) {
+    GGML_ASSERT(ne00_padded % 4 == 0);
     constexpr int block_size = 256;
     const dim3 block_dims(block_size, 1, 1);
-    const dim3 block_nums(n_rows_total, (ne00_padded + block_size - 1) / block_size, 1);
+    const dim3 block_nums(n_rows_total, (ne00_padded / 4 + block_size - 1) / block_size, 1);
+    const uint3 ne01_fd = init_fastdiv_values(ne01);
+    const uint3 ne02_fd = init_fastdiv_values(ne02);
+    const bool src_aligned4 = (uintptr_t(src) % (4 * sizeof(src_t)) == 0) &&
+        (s01 % 4 == 0) && (s02 % 4 == 0) && (s03 % 4 == 0);
     switch (type_dst) {
         case GGML_TYPE_F32:
             copy_mmq_float<<<block_nums, block_dims, 0, stream>>>(
-                src, ids_src1, (float *) dst, ne00, s01, s02, s03, ne00_padded, ne01, ne02, n_rows_valid);
+                src, ids_src1, (float *) dst, ne00, s01, s02, s03, ne00_padded, ne01_fd, ne02_fd, n_rows_valid, src_aligned4);
             break;
         case GGML_TYPE_F16:
             copy_mmq_float<<<block_nums, block_dims, 0, stream>>>(
-                src, ids_src1, (half *) dst, ne00, s01, s02, s03, ne00_padded, ne01, ne02, n_rows_valid);
+                src, ids_src1, (half *) dst, ne00, s01, s02, s03, ne00_padded, ne01_fd, ne02_fd, n_rows_valid, src_aligned4);
             break;
         case GGML_TYPE_BF16:
             copy_mmq_float<<<block_nums, block_dims, 0, stream>>>(
-                src, ids_src1, (nv_bfloat16 *) dst, ne00, s01, s02, s03, ne00_padded, ne01, ne02, n_rows_valid);
+                src, ids_src1, (nv_bfloat16 *) dst, ne00, s01, s02, s03, ne00_padded, ne01_fd, ne02_fd, n_rows_valid, src_aligned4);
             break;
         default:
             GGML_ABORT("fatal error");

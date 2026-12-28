@@ -3,11 +3,12 @@
 #include "common-float.cuh"
 #include "common-reduce.cuh"
 
+#include "cp-async.cuh"
 #include "mma.cuh"
 #include "mmq-config.cuh"
 #include "quantize-unpack.cuh"
 
-template <ggml_type type, int J, bool fallback>
+template <ggml_type type, int J, bool fallback, bool use_cp_async = false>
 static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_f32(
         const char * __restrict__ x, int * __restrict__ x_tile,
         const int kbx0, const int i_max, const int stride) {
@@ -38,10 +39,12 @@ static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_f32(
         const int      i_clamped = fallback ? min(i, i_max) : i;
         const uint32_t offset    = i * sram_stride + k * ints_per_cpy;
         const int    * x_src     = (const int *) (x0 + i_clamped*stride) + k*ints_per_cpy;
-        if constexpr (sram_padding == 0) {
-            ggml_cuda_memcpy_1<cpy_bytes>(x_tile + ggml_cuda_mma::swizzle<sram_stride, int>(offset, i), x_src);
+        int          * x_dst     = sram_padding == 0 ? (x_tile + ggml_cuda_mma::swizzle<sram_stride, int>(offset, i)) : (x_tile + offset);
+        if constexpr (use_cp_async) {
+            static_assert(cpy_bytes == 16, "cp.async requires 16-byte copies");
+            cp_async_cg_16<128>(ggml_cuda_cvta_generic_to_shared(x_dst), x_src);
         } else {
-            ggml_cuda_memcpy_1<cpy_bytes>(x_tile + offset, x_src);
+            ggml_cuda_memcpy_1<cpy_bytes>(x_dst, x_src);
         }
     }
 }

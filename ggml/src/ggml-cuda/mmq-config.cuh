@@ -394,12 +394,28 @@ struct mmq_args {
     int64_t stride_col_y = 0; // Column stride of float src1 in ints (used for F32/F16/BF16).
 };
 
+static constexpr __host__ __device__ int ggml_cuda_mmq_get_nstages_float(
+        const ggml_cuda_mmq_config & config, const bool has_cp_async, const int sram_padding) {
+    if (!has_cp_async || sram_padding % 4 != 0) {
+        return 1;
+    }
+    if (config.occupancy == 1 && sram_padding == 0) {
+        return 3;
+    }
+    return 2;
+}
+
 static size_t mmq_get_nbytes_shared(const ggml_cuda_mmq_config & config, const int cc) {
     const size_t nbs_ids = config.J*sizeof(int);
     const size_t nbs_x = ggml_cuda_mmq_get_nbytes_shared_x(config, cc);
-    const size_t nbs_y = config.sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_BINARY ?
-        config.J * ggml_cuda_mmq_calc_sram_stride(config.sram_layout, ggml_cuda_mmq_get_sram_padding(config.sram_layout, cc)) * sizeof(int) :
-        config.J * sizeof(block_q8_1_mmq);
+    if (config.sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_BINARY) {
+        const int sram_padding = ggml_cuda_mmq_get_sram_padding(config.sram_layout, cc);
+        const int sram_stride  = ggml_cuda_mmq_calc_sram_stride(config.sram_layout, sram_padding);
+        const size_t nbs_y     = GGML_PAD(config.J * sram_stride * sizeof(int), config.nthreads * sizeof(int));
+        const int nstages      = ggml_cuda_mmq_get_nstages_float(config, cp_async_available(cc), sram_padding);
+        return nbs_ids + nstages * (nbs_x + nbs_y);
+    }
+    const size_t nbs_y = config.J * sizeof(block_q8_1_mmq);
     return nbs_ids + nbs_x + GGML_PAD(nbs_y, config.nthreads*sizeof(int));
 }
 
