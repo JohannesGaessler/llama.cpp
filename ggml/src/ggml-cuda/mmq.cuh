@@ -191,7 +191,7 @@ template <ggml_type type, int J, bool fallback, ggml_prec prec_src1>
 static constexpr __device__ ggml_cuda_mmq_vec_dot_t ggml_cuda_mmq_get_vec_dot() {
     constexpr ggml_cuda_mmq_sram_layout sram_layout = ggml_cuda_mmq_get_sram_layout(type, J, fallback, prec_src1);
     if constexpr (sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_BINARY) {
-        return ggml_cuda_mmq_vec_dot_f32<type, J, fallback>;
+        return ggml_cuda_mmq_vec_dot_f<type, J, fallback>;
     } else if constexpr (sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_0) {
         return ggml_cuda_mmq_vec_dot_q4_0_q8_1<type, J, fallback>;
     } else if constexpr (sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_1) {
