@@ -10,11 +10,12 @@
 #include <climits>
 #include <cstdint>
 
-template <typename src_t, typename dst_t>
+template <typename src_t, typename dst_t, bool scatter = false>
 static __global__ void copy_mmq_float(
         const src_t * __restrict__ src, const int32_t * __restrict__ ids_src1, dst_t * __restrict__ dst,
         const int64_t ne00, const int64_t s01, const int64_t s02, const int64_t s03,
-        const int64_t ne00_padded, const uint3 ne01_fd, const uint3 ne02_fd, const int64_t n_rows_valid, const bool src_aligned4) {
+        const int64_t ne00_padded, const uint3 ne01_fd, const uint3 ne02_fd,
+        const int64_t n_rows_valid, const int64_t n_tokens, const int n_expert_used, const bool src_aligned4) {
     const int64_t row = blockIdx.x;
     const int64_t k0  = ((int64_t) blockIdx.y * blockDim.x + threadIdx.x) * 4;
     if (k0 >= ne00_padded) {
@@ -22,9 +23,12 @@ static __global__ void copy_mmq_float(
     }
 
     float vals[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    if (row < n_rows_valid && k0 < ne00) {
+    const bool valid_src = scatter ? (row < n_tokens && k0 < ne00) : (row < n_rows_valid && k0 < ne00);
+    if (valid_src) {
         int64_t src_base;
-        if (ids_src1) {
+        if constexpr (scatter) {
+            src_base = row * s02;
+        } else if (ids_src1) {
             src_base = (int64_t) ids_src1[row] * s01;
         } else {
             const uint2 d1 = fast_div_modulo((uint32_t) row, ne01_fd);
@@ -65,22 +69,37 @@ static __global__ void copy_mmq_float(
         }
     }
 
-    dst_t * dst_ptr = dst + row * ne00_padded + k0;
-    if constexpr (std::is_same_v<dst_t, float>) {
-        alignas(16) float out[4] = {vals[0], vals[1], vals[2], vals[3]};
-        ggml_cuda_memcpy_1<16>(dst_ptr, out);
-    } else if constexpr (std::is_same_v<dst_t, half>) {
-        alignas(8) half2 out[2] = {
-            ggml_cuda_cast<half2>(make_float2(vals[0], vals[1])),
-            ggml_cuda_cast<half2>(make_float2(vals[2], vals[3]))
-        };
-        ggml_cuda_memcpy_1<8>(dst_ptr, out);
+    auto store4 = [&](dst_t * dst_ptr) {
+        if constexpr (std::is_same_v<dst_t, float>) {
+            alignas(16) float out[4] = {vals[0], vals[1], vals[2], vals[3]};
+            ggml_cuda_memcpy_1<16>(dst_ptr, out);
+        } else if constexpr (std::is_same_v<dst_t, half>) {
+            alignas(8) half2 out[2] = {
+                ggml_cuda_cast<half2>(make_float2(vals[0], vals[1])),
+                ggml_cuda_cast<half2>(make_float2(vals[2], vals[3]))
+            };
+            ggml_cuda_memcpy_1<8>(dst_ptr, out);
+        } else {
+            alignas(8) nv_bfloat162 out[2] = {
+                ggml_cuda_cast<nv_bfloat162>(make_float2(vals[0], vals[1])),
+                ggml_cuda_cast<nv_bfloat162>(make_float2(vals[2], vals[3]))
+            };
+            ggml_cuda_memcpy_1<8>(dst_ptr, out);
+        }
+    };
+
+    if constexpr (scatter) {
+        if (row < n_tokens) {
+            for (int slot = 0; slot < n_expert_used; ++slot) {
+                const int64_t dst_row = ids_src1[row * n_expert_used + slot];
+                store4(dst + dst_row * ne00_padded + k0);
+            }
+        } else {
+            const int64_t dst_row = n_rows_valid + (row - n_tokens);
+            store4(dst + dst_row * ne00_padded + k0);
+        }
     } else {
-        alignas(8) nv_bfloat162 out[2] = {
-            ggml_cuda_cast<nv_bfloat162>(make_float2(vals[0], vals[1])),
-            ggml_cuda_cast<nv_bfloat162>(make_float2(vals[2], vals[3]))
-        };
-        ggml_cuda_memcpy_1<8>(dst_ptr, out);
+        store4(dst + row * ne00_padded + k0);
     }
 }
 
@@ -100,16 +119,70 @@ static void copy_mmq_float_cuda_typed(
         (s01 % 4 == 0) && (s02 % 4 == 0) && (s03 % 4 == 0);
     switch (type_dst) {
         case GGML_TYPE_F32:
-            copy_mmq_float<<<block_nums, block_dims, 0, stream>>>(
-                src, ids_src1, (float *) dst, ne00, s01, s02, s03, ne00_padded, ne01_fd, ne02_fd, n_rows_valid, src_aligned4);
+            copy_mmq_float<src_t, float, false><<<block_nums, block_dims, 0, stream>>>(
+                src, ids_src1, (float *) dst, ne00, s01, s02, s03, ne00_padded, ne01_fd, ne02_fd, n_rows_valid, 0, 0, src_aligned4);
             break;
         case GGML_TYPE_F16:
-            copy_mmq_float<<<block_nums, block_dims, 0, stream>>>(
-                src, ids_src1, (half *) dst, ne00, s01, s02, s03, ne00_padded, ne01_fd, ne02_fd, n_rows_valid, src_aligned4);
+            copy_mmq_float<src_t, half, false><<<block_nums, block_dims, 0, stream>>>(
+                src, ids_src1, (half *) dst, ne00, s01, s02, s03, ne00_padded, ne01_fd, ne02_fd, n_rows_valid, 0, 0, src_aligned4);
             break;
         case GGML_TYPE_BF16:
-            copy_mmq_float<<<block_nums, block_dims, 0, stream>>>(
-                src, ids_src1, (nv_bfloat16 *) dst, ne00, s01, s02, s03, ne00_padded, ne01_fd, ne02_fd, n_rows_valid, src_aligned4);
+            copy_mmq_float<src_t, nv_bfloat16, false><<<block_nums, block_dims, 0, stream>>>(
+                src, ids_src1, (nv_bfloat16 *) dst, ne00, s01, s02, s03, ne00_padded, ne01_fd, ne02_fd, n_rows_valid, 0, 0, src_aligned4);
+            break;
+        default:
+            GGML_ABORT("fatal error");
+    }
+}
+
+template <typename src_t>
+static void copy_scatter_mmq_float_cuda_typed(
+        const src_t * src, const int32_t * ids_src1_inv, void * dst, const ggml_type type_dst,
+        const int64_t ne00, const int64_t stride_token, const int64_t ne00_padded,
+        const int64_t n_tokens, const int64_t n_rows_valid, const int64_t n_rows_total,
+        const int n_expert_used, cudaStream_t stream) {
+    GGML_ASSERT(ne00_padded % 4 == 0);
+    constexpr int block_size = 256;
+    const dim3 block_dims(block_size, 1, 1);
+    const int64_t n_pad_rows = n_rows_total - n_rows_valid;
+    const dim3 block_nums(n_tokens + n_pad_rows, (ne00_padded / 4 + block_size - 1) / block_size, 1);
+    const uint3 dummy_fd = init_fastdiv_values(1);
+    const bool src_aligned4 = (uintptr_t(src) % (4 * sizeof(src_t)) == 0) && (stride_token % 4 == 0);
+    switch (type_dst) {
+        case GGML_TYPE_F32:
+            copy_mmq_float<src_t, float, true><<<block_nums, block_dims, 0, stream>>>(
+                src, ids_src1_inv, (float *) dst, ne00, 0, stride_token, 0, ne00_padded, dummy_fd, dummy_fd, n_rows_valid, n_tokens, n_expert_used, src_aligned4);
+            break;
+        case GGML_TYPE_F16:
+            copy_mmq_float<src_t, half, true><<<block_nums, block_dims, 0, stream>>>(
+                src, ids_src1_inv, (half *) dst, ne00, 0, stride_token, 0, ne00_padded, dummy_fd, dummy_fd, n_rows_valid, n_tokens, n_expert_used, src_aligned4);
+            break;
+        case GGML_TYPE_BF16:
+            copy_mmq_float<src_t, nv_bfloat16, true><<<block_nums, block_dims, 0, stream>>>(
+                src, ids_src1_inv, (nv_bfloat16 *) dst, ne00, 0, stride_token, 0, ne00_padded, dummy_fd, dummy_fd, n_rows_valid, n_tokens, n_expert_used, src_aligned4);
+            break;
+        default:
+            GGML_ABORT("fatal error");
+    }
+}
+
+static void copy_scatter_mmq_float_cuda(
+        const void * src, const ggml_type type_src, const int32_t * ids_src1_inv, void * dst, const ggml_type type_dst,
+        const int64_t ne00, const int64_t stride_token, const int64_t ne00_padded,
+        const int64_t n_tokens, const int64_t n_rows_valid, const int64_t n_rows_total,
+        const int n_expert_used, cudaStream_t stream) {
+    switch (type_src) {
+        case GGML_TYPE_F32:
+            copy_scatter_mmq_float_cuda_typed(
+                (const float *) src, ids_src1_inv, dst, type_dst, ne00, stride_token, ne00_padded, n_tokens, n_rows_valid, n_rows_total, n_expert_used, stream);
+            break;
+        case GGML_TYPE_F16:
+            copy_scatter_mmq_float_cuda_typed(
+                (const half *) src, ids_src1_inv, dst, type_dst, ne00, stride_token, ne00_padded, n_tokens, n_rows_valid, n_rows_total, n_expert_used, stream);
+            break;
+        case GGML_TYPE_BF16:
+            copy_scatter_mmq_float_cuda_typed(
+                (const nv_bfloat16 *) src, ids_src1_inv, dst, type_dst, ne00, stride_token, ne00_padded, n_tokens, n_rows_valid, n_rows_total, n_expert_used, stream);
             break;
         default:
             GGML_ABORT("fatal error");
@@ -544,9 +617,9 @@ void ggml_cuda_mul_mat_q(
     const int ntj = ggml_cuda_mm_ids_n_tiles(ne02, ne_get_rows, J_best);
     ggml_cuda_pool_alloc<ggml_cuda_mm_id_tile_spec> tile_spec(ctx.pool(), ntj);
 
-    // gate/up activations are broadcast across experts (ne11 == 1): quantize each token once and
+    // gate/up activations are broadcast across experts (ne11 == 1): quantize/copy each token once and
     // scatter to its slots. ids_src1 then holds the inverse map (token slot -> compact row).
-    const bool dedup_bcast = src0->type != GGML_TYPE_F32 && src0->type != GGML_TYPE_F16 && src0->type != GGML_TYPE_BF16 && ne11 == 1 && n_expert_used > 1;
+    const bool dedup_bcast = ne11 == 1 && n_expert_used > 1;
 
     {
         GGML_ASSERT(ids->nb[0] == ggml_element_size(ids));
@@ -577,8 +650,13 @@ void ggml_cuda_mul_mat_q(
         const int64_t ne10_padded_f = GGML_PAD(ne10, k_vram);
         const int64_t n_rows_total  = ne_get_rows + J_best - 1;
         ggml_cuda_pool_alloc<char> src1_float_tmp(ctx.pool(), n_rows_total * ne10_padded_f * ts_src0);
-        copy_mmq_float_cuda(src1->data, src1->type, ids_src1.get(), src1_float_tmp.get(), src0->type,
-            ne10, s11, s12, s13, ne10_padded_f, ne_get_rows, 1, ne_get_rows, n_rows_total, stream);
+        if (dedup_bcast) {
+            copy_scatter_mmq_float_cuda(src1->data, src1->type, ids_src1.get(), src1_float_tmp.get(), src0->type,
+                ne10, s12, ne10_padded_f, ne12, ne_get_rows, n_rows_total, n_expert_used, stream);
+        } else {
+            copy_mmq_float_cuda(src1->data, src1->type, ids_src1.get(), src1_float_tmp.get(), src0->type,
+                ne10, s11, s12, s13, ne10_padded_f, ne_get_rows, 1, ne_get_rows, n_rows_total, stream);
+        }
         CUDA_CHECK(cudaGetLastError());
         GGML_ASSERT(uintptr_t(src1_float_tmp.get()) % 16 == 0);
 

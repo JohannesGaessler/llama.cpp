@@ -79,23 +79,57 @@ static constexpr __host__ __device__ int ggml_cuda_mmq_get_sram_stride_base(ggml
     }
 }
 
-static __host__ int ggml_cuda_mmq_get_sram_padding(const ggml_cuda_mmq_sram_layout sram_layout, const int cc) {
+static __host__ int ggml_cuda_mmq_get_sram_padding(const ggml_cuda_mmq_sram_layout sram_layout, const int cc, const bool use_mma = true, const ggml_type type = GGML_TYPE_COUNT) {
     if (sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_BINARY) {
-        return 0;
+        if (use_mma) {
+            return volta_mma_available(cc) ? 4 : 0;
+        }
+        if (GGML_CUDA_CC_IS_GCN(cc)) {
+            return 0;
+        }
+        if (type == GGML_TYPE_F16 && GGML_CUDA_CC_IS_RDNA2(cc)) {
+            return 0;
+        }
+        if (type == GGML_TYPE_F32 && GGML_CUDA_CC_IS_NVIDIA(cc)) {
+            return 4;
+        }
+        return 1;
     }
     return (GGML_CUDA_CC_IS_NVIDIA(cc) && ggml_cuda_highest_compiled_arch(cc) < GGML_CUDA_CC_VOLTA) ||
         GGML_CUDA_CC_IS_RDNA1(cc) || GGML_CUDA_CC_IS_RDNA2(cc) ||
         sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_0 || sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_1 ? 1 : 4;
 }
 
-static constexpr __device__ int ggml_cuda_mmq_get_sram_padding(const ggml_cuda_mmq_sram_layout sram_layout) {
+static constexpr __device__ int ggml_cuda_mmq_get_sram_padding(const ggml_cuda_mmq_sram_layout sram_layout, const bool use_mma = true, const ggml_type type = GGML_TYPE_COUNT) {
     if (sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_BINARY) {
+        if (use_mma) {
+#ifdef VOLTA_MMA_AVAILABLE
+            return 4;
+#else
+            return 0;
+#endif // VOLTA_MMA_AVAILABLE
+        }
+#if defined(GGML_USE_HIP) && defined(GCN)
+        GGML_UNUSED(type);
         return 0;
+#elif defined(GGML_USE_HIP) && defined(RDNA2)
+        if (type == GGML_TYPE_F16) {
+            return 0;
+        }
+#elif !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+        if (type == GGML_TYPE_F32) {
+            return 4;
+        }
+#else
+        GGML_UNUSED(type);
+#endif // defined(GGML_USE_HIP) && defined(GCN)
+        return 1;
     }
 #if (!defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && __CUDA_ARCH__ < GGML_CUDA_CC_VOLTA) || defined(RDNA1) || defined(RDNA2)
-    GGML_UNUSED(sram_layout);
+    GGML_UNUSED_VARS(sram_layout, use_mma, type);
     return 1;
 #else
+    GGML_UNUSED_VARS(use_mma, type);
     return sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_0 || sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_1 ? 1 : 4;
 #endif // (!defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && __CUDA_ARCH__ < GGML_CUDA_CC_VOLTA) || defined(RDNA1) || defined(RDNA2)
 }
@@ -127,11 +161,15 @@ struct ggml_cuda_mmq_config {
         type(type), nthreads(nthreads), occupancy(occupancy), I(I), J(J), sram_layout(sram_layout), K_vram(K_vram), stream_k(stream_k), fallback(fallback) {}
 
     constexpr __device__ int rows_per_warp() const {
-#if defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(VOLTA_MMA_AVAILABLE)
-        return 16;
+#if defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
+        return sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_BINARY && J >= 32 && J % 32 == 0 && I >= 32 &&
+            (nthreads / ggml_cuda_get_physical_warp_size()) % 2 == 0 ? 32 : 16;
+#elif defined(VOLTA_MMA_AVAILABLE)
+        return sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_BINARY && occupancy == 1 && J >= 96 && J % 32 == 0 && I >= 32 &&
+            (nthreads / ggml_cuda_get_physical_warp_size()) % 2 == 0 ? 32 : 16;
 #else
         return J >= 48 && J % 16 == 0 ? 32 : 16;
-#endif // defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(VOLTA_MMA_AVAILABLE)
+#endif // defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
     }
 
     __host__ bool use_mma(const int cc) const {
@@ -356,22 +394,23 @@ static constexpr __device__ int ggml_cuda_mmq_get_fallback(ggml_type type, int J
 // ---------------------------------------------------------------------------------------------
 
 static constexpr __device__ int ggml_cuda_mmq_get_sram_padding(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
-    return ggml_cuda_mmq_get_sram_padding(ggml_cuda_mmq_get_sram_layout(type, J, fallback, prec_src1));
+    const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(type, J, fallback, prec_src1);
+    return ggml_cuda_mmq_get_sram_padding(config.sram_layout, config.use_mma(), config.type);
 }
 
 static __host__ int ggml_cuda_mmq_get_sram_stride(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1) {
-    const ggml_cuda_mmq_sram_layout sram_layout = ggml_cuda_mmq_get_sram_layout(type, J, fallback, cc, prec_src1);
-    return ggml_cuda_mmq_calc_sram_stride(sram_layout, ggml_cuda_mmq_get_sram_padding(sram_layout, cc));
+    const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1);
+    return ggml_cuda_mmq_calc_sram_stride(config.sram_layout, ggml_cuda_mmq_get_sram_padding(config.sram_layout, cc, config.use_mma(cc), config.type));
 }
 
 static constexpr __device__ int ggml_cuda_mmq_get_sram_stride(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
-    const ggml_cuda_mmq_sram_layout sram_layout = ggml_cuda_mmq_get_sram_layout(type, J, fallback, prec_src1);
-    return ggml_cuda_mmq_calc_sram_stride(sram_layout, ggml_cuda_mmq_get_sram_padding(sram_layout));
+    const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(type, J, fallback, prec_src1);
+    return ggml_cuda_mmq_calc_sram_stride(config.sram_layout, ggml_cuda_mmq_get_sram_padding(config.sram_layout, config.use_mma(), config.type));
 }
 
 static constexpr __device__ bool ggml_cuda_mmq_get_sram_staggered(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
     const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(type, J, fallback, prec_src1);
-    return !config.use_mma() && ggml_cuda_mmq_get_sram_padding(config.sram_layout) == 4;
+    return !config.use_mma() && ggml_cuda_mmq_get_sram_padding(config.sram_layout, config.use_mma(), config.type) == 4;
 }
 
 static constexpr __device__ int ggml_cuda_mmq_get_rows_per_warp(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
@@ -379,7 +418,7 @@ static constexpr __device__ int ggml_cuda_mmq_get_rows_per_warp(ggml_type type, 
 }
 
 static __host__ int ggml_cuda_mmq_get_nbytes_shared_x(const ggml_cuda_mmq_config & config, const int cc) {
-    return config.I * ggml_cuda_mmq_calc_sram_stride(config.sram_layout, ggml_cuda_mmq_get_sram_padding(config.sram_layout, cc)) * 4;
+    return config.I * ggml_cuda_mmq_calc_sram_stride(config.sram_layout, ggml_cuda_mmq_get_sram_padding(config.sram_layout, cc, config.use_mma(cc), config.type)) * 4;
 }
 
 struct mmq_args {
@@ -399,7 +438,7 @@ static constexpr __host__ __device__ int ggml_cuda_mmq_get_nstages_float(
     if (!has_cp_async || sram_padding % 4 != 0) {
         return 1;
     }
-    if (config.occupancy == 1 && sram_padding == 0) {
+    if (sram_padding == 0 && (config.occupancy == 1 || (config.I <= 64 && config.J <= 32 && config.occupancy <= 2))) {
         return 3;
     }
     return 2;
@@ -409,7 +448,7 @@ static size_t mmq_get_nbytes_shared(const ggml_cuda_mmq_config & config, const i
     const size_t nbs_ids = config.J*sizeof(int);
     const size_t nbs_x = ggml_cuda_mmq_get_nbytes_shared_x(config, cc);
     if (config.sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_BINARY) {
-        const int sram_padding = ggml_cuda_mmq_get_sram_padding(config.sram_layout, cc);
+        const int sram_padding = ggml_cuda_mmq_get_sram_padding(config.sram_layout, cc, config.use_mma(cc), config.type);
         const int sram_stride  = ggml_cuda_mmq_calc_sram_stride(config.sram_layout, sram_padding);
         const size_t nbs_y     = GGML_PAD(config.J * sram_stride * sizeof(int), config.nthreads * sizeof(int));
         const int nstages      = ggml_cuda_mmq_get_nstages_float(config, cp_async_available(cc), sram_padding);
