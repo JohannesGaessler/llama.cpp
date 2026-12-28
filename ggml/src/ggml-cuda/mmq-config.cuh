@@ -26,6 +26,22 @@
 #define MMQ_TILE_Y_K     (MMQ_TILE_NE_K + MMQ_TILE_NE_K / QI8_1)
 #define MMQ_TILE_Y_FP4_K MMQ_TILE_Y_K
 
+struct block_f32_mmq {
+    float qs[MMQ_ITER_K_F32];
+};
+
+struct block_f16_mmq {
+    half qs[MMQ_ITER_K_F16];
+};
+
+struct block_bf16_mmq {
+    nv_bfloat16 qs[MMQ_ITER_K_F16];
+};
+
+static_assert(sizeof(block_f32_mmq)  == MMQ_TILE_NE_K * sizeof(int), "Unexpected block_f32_mmq size");
+static_assert(sizeof(block_f16_mmq)  == MMQ_TILE_NE_K * sizeof(int), "Unexpected block_f16_mmq size");
+static_assert(sizeof(block_bf16_mmq) == MMQ_TILE_NE_K * sizeof(int), "Unexpected block_bf16_mmq size");
+
 enum ggml_cuda_mmq_sram_layout {
     GGML_CUDA_MMQ_SRAM_LAYOUT_BINARY,
     GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_0,
@@ -371,7 +387,7 @@ struct mmq_args {
     int64_t ntj;
     int J_best; // Tile width in ne11(dense)/ne12(MoE) direction to use for optimal performance.
     ggml_cuda_mm_fusion_args_device fusion = {}; // gate != nullptr selects the fused gate/up/GLU path
-    int64_t stride_col_y = 0; // Column stride of FP32 src1 in elements (used when type_x == GGML_TYPE_F32).
+    int64_t stride_col_y = 0; // Column stride of float src1 in 128-byte MMQ blocks (used for F32/F16/BF16).
 };
 
 static size_t mmq_get_nbytes_shared(const ggml_cuda_mmq_config & config, const int cc) {

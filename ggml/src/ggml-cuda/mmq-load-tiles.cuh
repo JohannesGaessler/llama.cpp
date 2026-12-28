@@ -10,9 +10,9 @@
 template <ggml_type type, int J, bool fallback>
 static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_f32(
         const char * __restrict__ x, int * __restrict__ x_tile,
-        const int offset_x, const int kb0, const int i_max, const int stride) {
-    constexpr int elem_bytes     = type == GGML_TYPE_F32 ? 4 : 2;
-    constexpr int vals_per_pack  = type == GGML_TYPE_F32 ? 1 : 2;
+        const int kbx0, const int i_max, const int stride) {
+    using block_t = std::conditional_t<type == GGML_TYPE_F32, block_f32_mmq,
+                    std::conditional_t<type == GGML_TYPE_F16, block_f16_mmq, block_bf16_mmq>>;
     constexpr int ints_per_cpy   = 16 / sizeof(int);
     constexpr int chunks_per_row = MMQ_TILE_NE_K / ints_per_cpy;
     constexpr int warp_size      = ggml_cuda_get_physical_warp_size();
@@ -25,19 +25,17 @@ static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_f32(
     static_assert(warp_size % chunks_per_row == 0, "float MMQ assumes warp_size is a multiple of chunks_per_row");
     static_assert(I % (nwarps * rows_per_warp) == 0, "float MMQ assumes I is a multiple of rows loaded per iteration");
 
-    const char * xb = x + offset_x * elem_bytes;
+    const block_t * x0 = (const block_t *) x + kbx0;
 
     const int k      = threadIdx.x % chunks_per_row;
     const int i_warp = threadIdx.y * rows_per_warp + threadIdx.x / chunks_per_row;
-    const int k_idx  = kb0 + k * (vals_per_pack * ints_per_cpy);
 
 #pragma unroll
     for (int i0 = 0; i0 < I; i0 += nwarps * rows_per_warp) {
         const int      i         = i0 + i_warp;
         const int      i_clamped = fallback ? min(i, i_max) : i;
-        const char   * x_row     = xb + (i_clamped*stride + k_idx) * elem_bytes;
         const uint32_t offset    = i * sram_stride + k * ints_per_cpy;
-        ggml_cuda_memcpy_1<16>(x_tile + ggml_cuda_mma::swizzle<sram_stride, int>(offset, i), x_row);
+        ggml_cuda_memcpy_1<16>(x_tile + ggml_cuda_mma::swizzle<sram_stride, int>(offset, i), (const int *) (x0 + i_clamped*stride) + k*ints_per_cpy);
     }
 }
 
