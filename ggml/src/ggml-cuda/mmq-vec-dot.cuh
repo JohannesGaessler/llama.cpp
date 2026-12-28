@@ -98,17 +98,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f32(
                     float * acc = &sum[(j0 / nwarps) * (I / warp_size) + i0 / warp_size];
 #pragma unroll
                     for (int l = 0; l < 4; ++l) {
-                        if constexpr (type == GGML_TYPE_F32) {
-                            *acc += x_val[i0 / warp_size][l] * y_val[l];
-                        } else if constexpr (type == GGML_TYPE_F16) {
-                            const float2 xv = __half22float2(x_val[i0 / warp_size][l]);
-                            const float2 yv = __half22float2(y_val[l]);
-                            *acc += xv.x * yv.x + xv.y * yv.y;
-                        } else {
-                            const float2 xv = ggml_cuda_cast<float2>(x_val[i0 / warp_size][l]);
-                            const float2 yv = ggml_cuda_cast<float2>(y_val[l]);
-                            *acc += xv.x * yv.x + xv.y * yv.y;
-                        }
+                        ggml_cuda_mad(*acc, x_val[i0 / warp_size][l], y_val[l]);
                     }
                 }
             }
