@@ -353,9 +353,33 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
 
     float sum[J*I / (nwarps*warp_size)] = {0.0f};
 
+    constexpr int vals_per_pack  = type == GGML_TYPE_F32 ? 1 : 2;
+    constexpr int ints_per_cpy   = 16 / sizeof(int);
+    constexpr int chunks_per_row = MMQ_TILE_NE_K / ints_per_cpy;
+    constexpr int sram_stride    = MMQ_TILE_NE_K;
+    constexpr int rows_per_warp  = warp_size / chunks_per_row;
+
+    static_assert(MMQ_TILE_NE_K % ints_per_cpy == 0, "float MMQ tile row must be a multiple of 16 bytes");
+    static_assert(warp_size % chunks_per_row == 0, "float MMQ assumes warp_size is a multiple of chunks_per_row");
+
+    const int k_y    = threadIdx.x % chunks_per_row;
+    const int j_warp = threadIdx.y * rows_per_warp + threadIdx.x / chunks_per_row;
+
     for (int kb0 = kb0_start; kb0 < kb0_stop; kb0 += blocks_per_iter) {
         ggml_cuda_mmq_load_tiles_f32<type, J, fallback>(x, tile_x, offset_x, kb0, tile_x_i_max, stride_row_x);
-        ggml_cuda_mmq_load_tiles_y_f32<type, J, fallback>(y, tile_y, kb0, stride_col_y);
+        {
+            const int kb_p = kb0 / vals_per_pack;
+#pragma unroll
+            for (int j0 = 0; j0 < J; j0 += nwarps * rows_per_warp) {
+                const int j = j0 + j_warp;
+                if (j0 + nwarps * rows_per_warp > J && j >= J) {
+                    break;
+                }
+
+                const uint32_t offset = j * sram_stride + k_y * ints_per_cpy;
+                ggml_cuda_memcpy_1<16>(tile_y + ggml_cuda_mma::swizzle<sram_stride, int>(offset, j), y + j*stride_col_y + kb_p + k_y*ints_per_cpy);
+            }
+        }
 
         __syncthreads();
 
