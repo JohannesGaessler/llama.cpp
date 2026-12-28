@@ -49,17 +49,11 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f32(
             }
         }
 
+        static_assert(sizeof(tile_C) == tile_C::ne * sizeof(float), "tile_C must have no padding");
+        tile_C * C = (tile_C *) sum;
+
 #pragma unroll
         for (int j0 = 0; j0 < J; j0 += ntx*tile_C::J) {
-            tile_C C[ntx];
-#pragma unroll
-            for (int n = 0; n < ntx; ++n) {
-#pragma unroll
-                for (int l = 0; l < tile_C::ne; ++l) {
-                    C[n].x[l] = sum[(j0/tile_C::J + n)*tile_C::ne + l];
-                }
-            }
-
 #pragma unroll
             for (int k0 = 0; k0 < MMQ_TILE_NE_K; k0 += tile_B::J) {
                 tile_B B;
@@ -67,15 +61,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f32(
 
 #pragma unroll
                 for (int n = 0; n < ntx; ++n) {
-                    mma(C[n], A[n][k0 / tile_A::J], B);
-                }
-            }
-
-#pragma unroll
-            for (int n = 0; n < ntx; ++n) {
-#pragma unroll
-                for (int l = 0; l < tile_C::ne; ++l) {
-                    sum[(j0/tile_C::J + n)*tile_C::ne + l] = C[n].x[l];
+                    mma(C[j0/tile_C::J + n], A[n][k0 / tile_A::J], B);
                 }
             }
         }
@@ -109,22 +95,21 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f32(
 
 #pragma unroll
                 for (int i0 = 0; i0 < I; i0 += warp_size) {
-                    float acc = sum[(j0 / nwarps) * (I / warp_size) + i0 / warp_size];
+                    float * acc = &sum[(j0 / nwarps) * (I / warp_size) + i0 / warp_size];
 #pragma unroll
                     for (int l = 0; l < 4; ++l) {
                         if constexpr (type == GGML_TYPE_F32) {
-                            acc += x_val[i0 / warp_size][l] * y_val[l];
+                            *acc += x_val[i0 / warp_size][l] * y_val[l];
                         } else if constexpr (type == GGML_TYPE_F16) {
                             const float2 xv = __half22float2(x_val[i0 / warp_size][l]);
                             const float2 yv = __half22float2(y_val[l]);
-                            acc += xv.x * yv.x + xv.y * yv.y;
+                            *acc += xv.x * yv.x + xv.y * yv.y;
                         } else {
                             const float2 xv = ggml_cuda_cast<float2>(x_val[i0 / warp_size][l]);
                             const float2 yv = ggml_cuda_cast<float2>(y_val[l]);
-                            acc += xv.x * yv.x + xv.y * yv.y;
+                            *acc += xv.x * yv.x + xv.y * yv.y;
                         }
                     }
-                    sum[(j0 / nwarps) * (I / warp_size) + i0 / warp_size] = acc;
                 }
             }
         }
