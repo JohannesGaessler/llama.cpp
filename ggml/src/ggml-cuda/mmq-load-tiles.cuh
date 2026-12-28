@@ -39,7 +39,12 @@ static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_f32(
         const int      i_clamped = fallback ? min(i, i_max) : i;
         const uint32_t offset    = i * sram_stride + k * ints_per_cpy;
         const int    * x_src     = (const int *) (x0 + i_clamped*stride) + k*ints_per_cpy;
-        int          * x_dst     = sram_padding == 0 ? (x_tile + ggml_cuda_mma::swizzle<sram_stride, int>(offset, i)) : (x_tile + offset);
+        int          * x_dst;
+        if constexpr (sram_padding == 0) {
+            x_dst = x_tile + ggml_cuda_mma::swizzle<sram_stride, int>(offset, i);
+        } else {
+            x_dst = x_tile + offset;
+        }
         if constexpr (use_cp_async) {
             static_assert(cpy_bytes == 16, "cp.async requires 16-byte copies");
             cp_async_cg_16<128>(ggml_cuda_cvta_generic_to_shared(x_dst), x_src);

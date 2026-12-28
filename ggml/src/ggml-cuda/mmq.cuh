@@ -405,7 +405,12 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
                     }
                     const uint32_t offset = j * sram_stride + k_y * ints_per_cpy;
                     const int    * y_src  = by0 + j*stride_col_y + k_y*ints_per_cpy;
-                    int          * y_dst  = sram_padding == 0 ? (tile_y + ggml_cuda_mma::swizzle<sram_stride, int>(offset, j)) : (tile_y + offset);
+                    int          * y_dst;
+                    if constexpr (sram_padding == 0) {
+                        y_dst = tile_y + ggml_cuda_mma::swizzle<sram_stride, int>(offset, j);
+                    } else {
+                        y_dst = tile_y + offset;
+                    }
                     cp_async_cg_16<128>(ggml_cuda_cvta_generic_to_shared(y_dst), y_src);
                 }
             }
@@ -432,7 +437,12 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
                     }
                     const uint32_t offset = j * sram_stride + k_y * ints_per_cpy;
                     const int    * y_src  = by0 + j*stride_col_y + k_y*ints_per_cpy;
-                    int          * y_dst  = sram_padding == 0 ? (tile_y_w + ggml_cuda_mma::swizzle<sram_stride, int>(offset, j)) : (tile_y_w + offset);
+                    int          * y_dst;
+                    if constexpr (sram_padding == 0) {
+                        y_dst = tile_y_w + ggml_cuda_mma::swizzle<sram_stride, int>(offset, j);
+                    } else {
+                        y_dst = tile_y_w + offset;
+                    }
                     cp_async_cg_16<128>(ggml_cuda_cvta_generic_to_shared(y_dst), y_src);
                 }
             }
