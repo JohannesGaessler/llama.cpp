@@ -368,11 +368,12 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
 
     float sum[J*I / (nwarps*warp_size)] = {0.0f};
 
-    constexpr int ints_per_cpy   = 16 / sizeof(int);
+    constexpr int cpy_bytes      = sram_padding % 4 == 0 ? 16 : 4;
+    constexpr int ints_per_cpy   = cpy_bytes / sizeof(int);
     constexpr int chunks_per_row = MMQ_TILE_NE_K / ints_per_cpy;
     constexpr int rows_per_warp  = warp_size / chunks_per_row;
 
-    static_assert(MMQ_TILE_NE_K % ints_per_cpy == 0, "float MMQ tile row must be a multiple of 16 bytes");
+    static_assert(MMQ_TILE_NE_K % ints_per_cpy == 0, "float MMQ tile row must be a multiple of cpy_bytes");
     static_assert(warp_size % chunks_per_row == 0, "float MMQ assumes warp_size is a multiple of chunks_per_row");
 
     const int k_y    = threadIdx.x % chunks_per_row;
@@ -392,17 +393,9 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
                 const uint32_t offset = j * sram_stride + k_y * ints_per_cpy;
                 const int    * y_src  = by0 + j*stride_col_y + k_y*ints_per_cpy;
                 if constexpr (sram_padding == 0) {
-                    ggml_cuda_memcpy_1<16>(tile_y + ggml_cuda_mma::swizzle<sram_stride, int>(offset, j), y_src);
-                } else if constexpr (sram_stride % ints_per_cpy == 0) {
-                    ggml_cuda_memcpy_1<16>(tile_y + offset, y_src);
+                    ggml_cuda_memcpy_1<cpy_bytes>(tile_y + ggml_cuda_mma::swizzle<sram_stride, int>(offset, j), y_src);
                 } else {
-                    constexpr int cpy_ints = sram_stride % 2 == 0 ? 2 : 1;
-                    alignas(16) int tmp[ints_per_cpy];
-                    ggml_cuda_memcpy_1<16>(tmp, y_src);
-#pragma unroll
-                    for (int l = 0; l < ints_per_cpy; l += cpy_ints) {
-                        ggml_cuda_memcpy_1<cpy_ints * sizeof(int)>(tile_y + offset + l, tmp + l);
-                    }
+                    ggml_cuda_memcpy_1<cpy_bytes>(tile_y + offset, y_src);
                 }
             }
         }
