@@ -392,9 +392,9 @@ void ggml_cuda_mul_mat_q(
                 src1->type == src0->type &&
                 ne10 % k_vram == 0 &&
                 ne11 % J_best == 0 &&
-                src1->nb[1] % block_bytes == 0 &&
-                src1->nb[2] % block_bytes == 0 &&
-                src1->nb[3] % block_bytes == 0 &&
+                src1->nb[1] % 16 == 0 &&
+                src1->nb[2] % 16 == 0 &&
+                src1->nb[3] % 16 == 0 &&
                 ggml_cuda_is_aligned(src1, 16);
             ggml_cuda_pool_alloc<char> src1_float_tmp(ctx.pool());
             const int * y_ptr;
@@ -402,9 +402,9 @@ void ggml_cuda_mul_mat_q(
 
             if (use_src1_direct) {
                 y_ptr = (const int *) src1->data;
-                y_s11 = src1->nb[1] / block_bytes;
-                y_s12 = src1->nb[2] / block_bytes;
-                y_s13 = src1->nb[3] / block_bytes;
+                y_s11 = src1->nb[1] / sizeof(int);
+                y_s12 = src1->nb[2] / sizeof(int);
+                y_s13 = src1->nb[3] / sizeof(int);
             } else {
                 const int64_t ne10_padded_f = GGML_PAD(ne10, k_vram);
                 const int64_t n_rows_valid  = ne13 * ne12 * ne11;
@@ -415,11 +415,14 @@ void ggml_cuda_mul_mat_q(
                 CUDA_CHECK(cudaGetLastError());
 
                 y_ptr = (const int *) src1_float_tmp.get();
-                y_s11 = ne10_padded_f / k_vram;
+                y_s11 = (ne10_padded_f / k_vram) * MMQ_TILE_NE_K;
                 y_s12 = ne11 * y_s11;
                 y_s13 = ne12 * y_s12;
             }
             GGML_ASSERT(uintptr_t(y_ptr) % 16 == 0);
+            GGML_ASSERT((y_s11 * sizeof(int)) % 16 == 0);
+            GGML_ASSERT((y_s12 * sizeof(int)) % 16 == 0);
+            GGML_ASSERT((y_s13 * sizeof(int)) % 16 == 0);
 
             const mmq_args args = {
                 src0_d, src0->type, y_ptr, nullptr, nullptr, dst_d, dst->type,
@@ -533,7 +536,7 @@ void ggml_cuda_mul_mat_q(
             ne00, ne01, ne_get_rows, x_s01, ne_get_rows, s1,
             ne02,    1, x_s02, 0, s2,
             ne03, ne13, x_s03, 0, s3,
-            ntj, J_best, fusion_device, ne10_padded_f / k_vram};
+            ntj, J_best, fusion_device, (ne10_padded_f / k_vram) * MMQ_TILE_NE_K};
 
         ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1);
         return;
