@@ -48,16 +48,18 @@ static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_f32(
         constexpr int row_step         = nwarps * rows_per_warp;
         constexpr int n_iters          = I / row_step;
 #if defined(RDNA3)
-        constexpr int max_batch        = 4;
+        constexpr int  max_batch       = 4;
+        constexpr bool use_stepped_ptr = occ < 4;
 #else
-        constexpr int max_batch        = nthreads * occ <= 512 ? 8 : 4;
+        constexpr int  max_batch       = nthreads * occ <= 512 ? 8 : 4;
+        constexpr bool use_stepped_ptr = true;
 #endif // defined(RDNA3)
         if constexpr (I % row_step == 0 && n_iters <= max_batch) {
             GGML_UNUSED(kb_rem_ints);
             const int k      = threadIdx.x % g_chunks_per_row;
             const int i_warp = threadIdx.y * rows_per_warp + threadIdx.x / g_chunks_per_row;
             alignas(16) int buf[n_iters][4];
-            if constexpr (!fallback) {
+            if constexpr (!fallback && use_stepped_ptr) {
                 const int * x_src = (const int *) (x0 + i_warp * stride) + k * 4;
                 const int   x_inc = row_step * stride * int(sizeof(block_t) / sizeof(int));
 #pragma unroll
@@ -69,7 +71,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_f32(
 #pragma unroll
                 for (int it = 0; it < n_iters; ++it) {
                     const int i         = it * row_step + i_warp;
-                    const int i_clamped = min(i, i_max);
+                    const int i_clamped = fallback ? min(i, i_max) : i;
                     const int * x_src   = (const int *) (x0 + i_clamped*stride) + k*4;
                     ggml_cuda_memcpy_1<16>(buf[it], x_src);
                 }

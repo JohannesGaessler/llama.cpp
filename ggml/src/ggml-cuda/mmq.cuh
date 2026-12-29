@@ -404,20 +404,30 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
             constexpr int row_step         = nwarps * rows_per_warp;
             constexpr int n_iters          = J / row_step;
 #if defined(RDNA3)
-            constexpr int max_batch        = 4;
+            constexpr int  max_batch       = 4;
+            constexpr bool use_stepped_ptr = occ < 4;
 #else
-            constexpr int max_batch        = nthreads * occ <= 512 ? 8 : 4;
+            constexpr int  max_batch       = nthreads * occ <= 512 ? 8 : 4;
+            constexpr bool use_stepped_ptr = true;
 #endif // defined(RDNA3)
             if constexpr (J % row_step == 0 && n_iters <= max_batch) {
                 const int k_y    = threadIdx.x % g_chunks_per_row;
                 const int j_warp = threadIdx.y * rows_per_warp + threadIdx.x / g_chunks_per_row;
                 alignas(16) int buf[n_iters][4];
-                const int * y_src = by0 + j_warp * stride_col_y + k_y * 4;
-                const int   y_inc = row_step * stride_col_y;
+                if constexpr (use_stepped_ptr) {
+                    const int * y_src = by0 + j_warp * stride_col_y + k_y * 4;
+                    const int   y_inc = row_step * stride_col_y;
 #pragma unroll
-                for (int it = 0; it < n_iters; ++it) {
-                    ggml_cuda_memcpy_1<16>(buf[it], y_src);
-                    y_src += y_inc;
+                    for (int it = 0; it < n_iters; ++it) {
+                        ggml_cuda_memcpy_1<16>(buf[it], y_src);
+                        y_src += y_inc;
+                    }
+                } else {
+#pragma unroll
+                    for (int it = 0; it < n_iters; ++it) {
+                        const int j = it * row_step + j_warp;
+                        ggml_cuda_memcpy_1<16>(buf[it], by0 + j*stride_col_y + k_y*4);
+                    }
                 }
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && CUDART_VERSION >= 11000
                 const uint32_t tile_y_s = __cvta_generic_to_shared(tile_y);
