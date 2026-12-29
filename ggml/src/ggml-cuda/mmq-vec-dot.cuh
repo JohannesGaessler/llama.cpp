@@ -61,12 +61,37 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
 #if !defined(AMD_MFMA_AVAILABLE) && !defined(AMD_WMMA_AVAILABLE) && !defined(VOLTA_MMA_AVAILABLE) && defined(TURING_MMA_AVAILABLE)
         if constexpr (J >= 2 * nwarps_j * tile_C::J && J % (2 * nwarps_j * tile_C::J) == 0) {
             constexpr int j_step = 2 * nwarps_j * tile_C::J;
+            const int a_lane_i  = threadIdx.x % 16;
+            const int a_lane_j  = (threadIdx.x / 16) * 4;
+            const int b_lane_i  = threadIdx.x % 8;
+            const int b_lane_c  = ((threadIdx.x / 8) % 2) * 4;
+            const int b_lane_r0 = (threadIdx.x < 16 ? j_warp : (nwarps_j*tile_C::J + j_warp)) + b_lane_i;
+#if CUDART_VERSION >= 11000
+            const uint32_t xf_s = __cvta_generic_to_shared(xf);
+            const uint32_t yf_s = __cvta_generic_to_shared(yf);
+            const uint32_t a_base = xf_s + uint32_t((i0 + a_lane_i) * sram_stride + a_lane_j) * sizeof(pack_t);
+            const uint32_t b_base = yf_s + uint32_t(b_lane_r0 * sram_stride + b_lane_c) * sizeof(pack_t);
+#endif // CUDART_VERSION >= 11000
             auto load_A_one = [&](tile_A & A_dst, const int n, const int k0_a) {
+#if CUDART_VERSION >= 11000
+                uint32_t addr;
+                if constexpr (sram_padding == 0) {
+                    const int offset_ij = swizzle<sram_stride, pack_t>((i0 + n*tile_A::I + a_lane_i) * sram_stride + k0_a + a_lane_j, a_lane_i);
+                    addr = xf_s + uint32_t(offset_ij) * sizeof(pack_t);
+                } else {
+                    addr = a_base + uint32_t(n*tile_A::I * sram_stride + k0_a) * sizeof(pack_t);
+                }
+                int * Ai = (int *) A_dst.x;
+                asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];"
+                    : "=r"(Ai[0]), "=r"(Ai[1]), "=r"(Ai[2]), "=r"(Ai[3])
+                    : "r"(addr));
+#else
                 if constexpr (sram_padding == 0) {
                     load_ldmatrix_swizzled<sram_stride>(A_dst, xf, (i0 + n*tile_A::I)*sram_stride + k0_a);
                 } else {
                     load_ldmatrix(A_dst, xf + (i0 + n*tile_A::I)*sram_stride + k0_a, sram_stride);
                 }
+#endif // CUDART_VERSION >= 11000
             };
             auto load_A = [&](tile_A * A_dst, const int k0_a) {
 #pragma unroll
@@ -75,18 +100,28 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
                 }
             };
             auto load_B_pair = [&](tile_B & B0, tile_B & B1, const int j0_b, const int k0_b) {
-                const int i   = threadIdx.x % 8;
-                const int col = ((threadIdx.x / 8) % 2) * 4;
-                const int row = (threadIdx.x < 16 ? (j0_b + j_warp) : (j0_b + nwarps_j*tile_C::J + j_warp)) + i;
-                int offset_ij = row * sram_stride + k0_b + col;
-                if constexpr (sram_padding == 0) {
-                    offset_ij = swizzle<sram_stride, pack_t>(offset_ij, i);
-                }
                 int * B0i = (int *) B0.x;
                 int * B1i = (int *) B1.x;
+#if CUDART_VERSION >= 11000
+                uint32_t addr;
+                if constexpr (sram_padding == 0) {
+                    const int offset_ij = swizzle<sram_stride, pack_t>((j0_b + b_lane_r0) * sram_stride + k0_b + b_lane_c, b_lane_i);
+                    addr = yf_s + uint32_t(offset_ij) * sizeof(pack_t);
+                } else {
+                    addr = b_base + uint32_t(j0_b * sram_stride + k0_b) * sizeof(pack_t);
+                }
+                asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];"
+                    : "=r"(B0i[0]), "=r"(B0i[1]), "=r"(B1i[0]), "=r"(B1i[1])
+                    : "r"(addr));
+#else
+                int offset_ij = (j0_b + b_lane_r0) * sram_stride + k0_b + b_lane_c;
+                if constexpr (sram_padding == 0) {
+                    offset_ij = swizzle<sram_stride, pack_t>(offset_ij, b_lane_i);
+                }
                 asm volatile("ldmatrix.sync.aligned.m8n8.x4.b16 {%0, %1, %2, %3}, [%4];"
                     : "=r"(B0i[0]), "=r"(B0i[1]), "=r"(B1i[0]), "=r"(B1i[1])
                     : "l"(yf + offset_ij));
+#endif // CUDART_VERSION >= 11000
             };
 
             tile_A A_buf[2][ntx];
@@ -137,7 +172,30 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
 #endif // !defined(AMD_MFMA_AVAILABLE) && !defined(AMD_WMMA_AVAILABLE) && !defined(VOLTA_MMA_AVAILABLE) && defined(TURING_MMA_AVAILABLE)
         {
             constexpr int j_step = nwarps_j * tile_C::J;
+#if !defined(AMD_MFMA_AVAILABLE) && !defined(AMD_WMMA_AVAILABLE) && !defined(VOLTA_MMA_AVAILABLE) && defined(TURING_MMA_AVAILABLE) && CUDART_VERSION >= 11000
+            const uint32_t xf_s = __cvta_generic_to_shared(xf);
+            const uint32_t yf_s = __cvta_generic_to_shared(yf);
+            const int a_lane_i  = threadIdx.x % 16;
+            const int a_lane_j  = (threadIdx.x / 16) * 4;
+            const int b_lane_i  = threadIdx.x % 8;
+            const int b_lane_c  = ((threadIdx.x / 8) * 4) % 8;
+            const uint32_t a_base = xf_s + uint32_t((i0 + a_lane_i) * sram_stride + a_lane_j) * sizeof(pack_t);
+            const uint32_t b_base = yf_s + uint32_t((j_warp + b_lane_i) * sram_stride + b_lane_c) * sizeof(pack_t);
+#endif
             auto load_A_one = [&](tile_A & A_dst, const int n, const int k0_a) {
+#if !defined(AMD_MFMA_AVAILABLE) && !defined(AMD_WMMA_AVAILABLE) && !defined(VOLTA_MMA_AVAILABLE) && defined(TURING_MMA_AVAILABLE) && CUDART_VERSION >= 11000
+                uint32_t addr;
+                if constexpr (sram_padding == 0) {
+                    const int offset_ij = swizzle<sram_stride, pack_t>((i0 + n*tile_A::I + a_lane_i) * sram_stride + k0_a + a_lane_j, a_lane_i);
+                    addr = xf_s + uint32_t(offset_ij) * sizeof(pack_t);
+                } else {
+                    addr = a_base + uint32_t(n*tile_A::I * sram_stride + k0_a) * sizeof(pack_t);
+                }
+                int * Ai = (int *) A_dst.x;
+                asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];"
+                    : "=r"(Ai[0]), "=r"(Ai[1]), "=r"(Ai[2]), "=r"(Ai[3])
+                    : "r"(addr));
+#else
                 if constexpr (sram_padding == 0) {
 #if defined(VOLTA_MMA_AVAILABLE)
                     const int row = i0 + n*tile_A::I + A_dst.get_i(0);
@@ -149,6 +207,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
                 } else {
                     load_ldmatrix(A_dst, xf + (i0 + n*tile_A::I)*sram_stride + k0_a, sram_stride);
                 }
+#endif
             };
             auto load_A = [&](tile_A * A_dst, const int k0_a) {
 #pragma unroll
@@ -157,6 +216,19 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
                 }
             };
             auto load_B = [&](tile_B & B_dst, const int j0_b, const int k0_b) {
+#if !defined(AMD_MFMA_AVAILABLE) && !defined(AMD_WMMA_AVAILABLE) && !defined(VOLTA_MMA_AVAILABLE) && defined(TURING_MMA_AVAILABLE) && CUDART_VERSION >= 11000
+                uint32_t addr;
+                if constexpr (sram_padding == 0) {
+                    const int offset_ij = swizzle<sram_stride, pack_t>((j0_b + j_warp + b_lane_i) * sram_stride + k0_b + b_lane_c, b_lane_i);
+                    addr = yf_s + uint32_t(offset_ij) * sizeof(pack_t);
+                } else {
+                    addr = b_base + uint32_t(j0_b * sram_stride + k0_b) * sizeof(pack_t);
+                }
+                int * Bi = (int *) B_dst.x;
+                asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0, %1}, [%2];"
+                    : "=r"(Bi[0]), "=r"(Bi[1])
+                    : "r"(addr));
+#else
                 if constexpr (sram_padding == 0) {
 #if defined(VOLTA_MMA_AVAILABLE)
                     const int row = j0_b + j_warp + B_dst.get_i(0);
@@ -168,6 +240,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
                 } else {
                     load_ldmatrix(B_dst, yf + (j0_b + j_warp)*sram_stride + k0_b, sram_stride);
                 }
+#endif
             };
 
             tile_A A_buf[2][ntx];
@@ -203,9 +276,31 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
                         }
                     }
                     const int c_j = j0 / j_step;
+#if defined(AMD_MFMA_AVAILABLE) && defined(CDNA1)
+                    if constexpr (ntx > 1 && (type == GGML_TYPE_F32 || type == GGML_TYPE_BF16)) {
+                        using floatx4_t = __attribute__((ext_vector_type(4))) float;
 #pragma unroll
-                    for (int n = 0; n < ntx; ++n) {
-                        mma(C[c_j*ntx + n], A_buf[k_cur][n], B_buf[b_cur]);
+                        for (int sub = 0; sub < 2; ++sub) {
+#pragma unroll
+                            for (int n = 0; n < ntx; ++n) {
+                                floatx4_t & acc = reinterpret_cast<floatx4_t &>(C[c_j*ntx + n].x[0]);
+                                if constexpr (type == GGML_TYPE_F32) {
+                                    acc = __builtin_amdgcn_mfma_f32_16x16x4f32(A_buf[k_cur][n].x[sub], B_buf[b_cur].x[sub], acc, 0, 0, 0);
+                                } else {
+                                    using bf16x2_t = __attribute__((ext_vector_type(2))) short;
+                                    const bf16x2_t & af = reinterpret_cast<const bf16x2_t &>(A_buf[k_cur][n].x[sub]);
+                                    const bf16x2_t & bf = reinterpret_cast<const bf16x2_t &>(B_buf[b_cur].x[sub]);
+                                    acc = __builtin_amdgcn_mfma_f32_16x16x8bf16(af, bf, acc, 0, 0, 0);
+                                }
+                            }
+                        }
+                    } else
+#endif // defined(AMD_MFMA_AVAILABLE) && defined(CDNA1)
+                    {
+#pragma unroll
+                        for (int n = 0; n < ntx; ++n) {
+                            mma(C[c_j*ntx + n], A_buf[k_cur][n], B_buf[b_cur]);
+                        }
                     }
                     b_cur = b_nxt;
                 }

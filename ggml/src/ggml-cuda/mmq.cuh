@@ -476,17 +476,9 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
         }
     };
 
-    for (int kb0 = kb0_start; kb0 < kb0_stop; kb0 += blocks_per_iter) {
-        if constexpr (MMQ_TILE_NE_K % tile_ne_k != 0) {
-            if (kb0 + blocks_per_iter > kb0_stop) {
-                const int kb_rem_ints = (kb0_stop - kb0) * block_ints;
-                ggml_cuda_mmq_load_tiles_f32<type, J, fallback, true>(x, tile_x, offset_x + kb0, tile_x_i_max, stride_row_x, kb_rem_ints);
-            } else {
-                ggml_cuda_mmq_load_tiles_f32<type, J, fallback, false>(x, tile_x, offset_x + kb0, tile_x_i_max, stride_row_x);
-            }
-        } else {
-            ggml_cuda_mmq_load_tiles_f32<type, J, fallback, false>(x, tile_x, offset_x + kb0, tile_x_i_max, stride_row_x);
-        }
+    int kb0 = kb0_start;
+    for (; kb0 + blocks_per_iter <= kb0_stop; kb0 += blocks_per_iter) {
+        ggml_cuda_mmq_load_tiles_f32<type, J, fallback, false>(x, tile_x, offset_x + kb0, tile_x_i_max, stride_row_x);
         load_tile_y(kb0);
 
         __syncthreads();
@@ -494,6 +486,19 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
         vec_dot(tile_x, tile_y, sum, 0);
 
         __syncthreads();
+    }
+    if constexpr (MMQ_TILE_NE_K % tile_ne_k != 0) {
+        if (kb0 < kb0_stop) {
+            const int kb_rem_ints = (kb0_stop - kb0) * block_ints;
+            ggml_cuda_mmq_load_tiles_f32<type, J, fallback, true>(x, tile_x, offset_x + kb0, tile_x_i_max, stride_row_x, kb_rem_ints);
+            load_tile_y(kb0);
+
+            __syncthreads();
+
+            vec_dot(tile_x, tile_y, sum, 0);
+
+            __syncthreads();
+        }
     }
 
     if (fixup) {
