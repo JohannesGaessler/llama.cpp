@@ -57,13 +57,47 @@ static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_f32(
             const int k      = threadIdx.x % g_chunks_per_row;
             const int i_warp = threadIdx.y * rows_per_warp + threadIdx.x / g_chunks_per_row;
             alignas(16) int buf[n_iters][4];
+            if constexpr (!fallback) {
+                const int * x_src = (const int *) (x0 + i_warp * stride) + k * 4;
+                const int   x_inc = row_step * stride * int(sizeof(block_t) / sizeof(int));
+#pragma unroll
+                for (int it = 0; it < n_iters; ++it) {
+                    ggml_cuda_memcpy_1<16>(buf[it], x_src);
+                    x_src += x_inc;
+                }
+            } else {
+#pragma unroll
+                for (int it = 0; it < n_iters; ++it) {
+                    const int i         = it * row_step + i_warp;
+                    const int i_clamped = min(i, i_max);
+                    const int * x_src   = (const int *) (x0 + i_clamped*stride) + k*4;
+                    ggml_cuda_memcpy_1<16>(buf[it], x_src);
+                }
+            }
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && CUDART_VERSION >= 11000
+            const uint32_t x_tile_s = __cvta_generic_to_shared(x_tile);
+            const uint32_t x_s_base = x_tile_s + uint32_t(i_warp * sram_stride + k * 4) * sizeof(int);
 #pragma unroll
             for (int it = 0; it < n_iters; ++it) {
-                const int i         = it * row_step + i_warp;
-                const int i_clamped = fallback ? min(i, i_max) : i;
-                const int * x_src   = (const int *) (x0 + i_clamped*stride) + k*4;
-                ggml_cuda_memcpy_1<16>(buf[it], x_src);
+                if constexpr (sram_padding == 0) {
+                    const int      i      = it * row_step + i_warp;
+                    const uint32_t offset = i * sram_stride + k * 4;
+                    const uint32_t addr   = x_tile_s + ggml_cuda_mmq_swizzle<sram_stride, int>(offset, i) * sizeof(int);
+                    asm volatile("st.shared.v4.b32 [%0], {%1, %2, %3, %4};"
+                        :: "r"(addr), "r"(buf[it][0]), "r"(buf[it][1]), "r"(buf[it][2]), "r"(buf[it][3]) : "memory");
+                } else if constexpr (sram_padding % 4 == 0) {
+                    const uint32_t addr = x_s_base + uint32_t(it * row_step * sram_stride) * sizeof(int);
+                    asm volatile("st.shared.v4.b32 [%0], {%1, %2, %3, %4};"
+                        :: "r"(addr), "r"(buf[it][0]), "r"(buf[it][1]), "r"(buf[it][2]), "r"(buf[it][3]) : "memory");
+                } else {
+                    const uint32_t addr = x_s_base + uint32_t(it * row_step * sram_stride) * sizeof(int);
+                    asm volatile("st.shared.v2.b32 [%0], {%1, %2};"
+                        :: "r"(addr), "r"(buf[it][0]), "r"(buf[it][1]) : "memory");
+                    asm volatile("st.shared.v2.b32 [%0], {%1, %2};"
+                        :: "r"(addr + 8u), "r"(buf[it][2]), "r"(buf[it][3]) : "memory");
+                }
             }
+#else
 #pragma unroll
             for (int it = 0; it < n_iters; ++it) {
                 const int      i      = it * row_step + i_warp;
@@ -77,6 +111,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_f32(
                     ggml_cuda_memcpy_1<8>(x_tile + offset + 2, buf[it] + 2);
                 }
             }
+#endif // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && CUDART_VERSION >= 11000
             return;
         }
     }

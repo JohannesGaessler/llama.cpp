@@ -412,11 +412,37 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
                 const int k_y    = threadIdx.x % g_chunks_per_row;
                 const int j_warp = threadIdx.y * rows_per_warp + threadIdx.x / g_chunks_per_row;
                 alignas(16) int buf[n_iters][4];
+                const int * y_src = by0 + j_warp * stride_col_y + k_y * 4;
+                const int   y_inc = row_step * stride_col_y;
 #pragma unroll
                 for (int it = 0; it < n_iters; ++it) {
-                    const int j = it * row_step + j_warp;
-                    ggml_cuda_memcpy_1<16>(buf[it], by0 + j*stride_col_y + k_y*4);
+                    ggml_cuda_memcpy_1<16>(buf[it], y_src);
+                    y_src += y_inc;
                 }
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && CUDART_VERSION >= 11000
+                const uint32_t tile_y_s = __cvta_generic_to_shared(tile_y);
+                const uint32_t y_s_base = tile_y_s + uint32_t(j_warp * sram_stride + k_y * 4) * sizeof(int);
+#pragma unroll
+                for (int it = 0; it < n_iters; ++it) {
+                    if constexpr (sram_padding == 0) {
+                        const int      j      = it * row_step + j_warp;
+                        const uint32_t offset = j * sram_stride + k_y * 4;
+                        const uint32_t addr   = tile_y_s + ggml_cuda_mmq_swizzle<sram_stride, int>(offset, j) * sizeof(int);
+                        asm volatile("st.shared.v4.b32 [%0], {%1, %2, %3, %4};"
+                            :: "r"(addr), "r"(buf[it][0]), "r"(buf[it][1]), "r"(buf[it][2]), "r"(buf[it][3]) : "memory");
+                    } else if constexpr (sram_padding % 4 == 0) {
+                        const uint32_t addr = y_s_base + uint32_t(it * row_step * sram_stride) * sizeof(int);
+                        asm volatile("st.shared.v4.b32 [%0], {%1, %2, %3, %4};"
+                            :: "r"(addr), "r"(buf[it][0]), "r"(buf[it][1]), "r"(buf[it][2]), "r"(buf[it][3]) : "memory");
+                    } else {
+                        const uint32_t addr = y_s_base + uint32_t(it * row_step * sram_stride) * sizeof(int);
+                        asm volatile("st.shared.v2.b32 [%0], {%1, %2};"
+                            :: "r"(addr), "r"(buf[it][0]), "r"(buf[it][1]) : "memory");
+                        asm volatile("st.shared.v2.b32 [%0], {%1, %2};"
+                            :: "r"(addr + 8u), "r"(buf[it][2]), "r"(buf[it][3]) : "memory");
+                    }
+                }
+#else
 #pragma unroll
                 for (int it = 0; it < n_iters; ++it) {
                     const int      j      = it * row_step + j_warp;
@@ -430,6 +456,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
                         ggml_cuda_memcpy_1<8>(tile_y + offset + 2, buf[it] + 2);
                     }
                 }
+#endif // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && CUDART_VERSION >= 11000
                 return;
             }
         }
