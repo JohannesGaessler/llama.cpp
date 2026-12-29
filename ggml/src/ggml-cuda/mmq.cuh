@@ -248,9 +248,9 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back(
 template <ggml_type type>
 static constexpr __host__ __device__ int ggml_cuda_mmq_qk() {
     if constexpr (type == GGML_TYPE_F32) {
-        return MMQ_BLOCK_K_F32;
+        return MMQ_ITER_K_F32;
     } else if constexpr (type == GGML_TYPE_F16 || type == GGML_TYPE_BF16) {
-        return MMQ_BLOCK_K_F16;
+        return MMQ_ITER_K_F16;
     } else {
         return ggml_cuda_type_traits<type>::qk;
     }
@@ -524,7 +524,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
 
         __syncthreads();
     }
-    if constexpr (MMQ_TILE_NE_K % tile_ne_k != 0) {
+    if constexpr (blocks_per_iter > 1) {
         if (kb0 < kb0_stop) {
             const int kb_rem_ints = (kb0_stop - kb0) * block_ints;
             ggml_cuda_mmq_load_tiles_f32<type, J, fallback, true>(x, tile_x, offset_x + kb0, tile_x_i_max, stride_row_x, kb_rem_ints);

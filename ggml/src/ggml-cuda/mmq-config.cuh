@@ -9,8 +9,6 @@
 #define MMQ_DP4A_MAX_BATCH_SIZE 64 // Max. batch size to use for dp4a MMQ kernels when FP16 tensor cores are available.
 #define MMQ_ITER_K             256
 #define MMQ_ITER_K_FP4         512
-#define MMQ_BLOCK_K_F32          8
-#define MMQ_BLOCK_K_F16         16
 #define MMQ_ITER_K_F32          32
 #define MMQ_ITER_K_F16          64
 #define MMQ_NWARPS               8
@@ -29,20 +27,20 @@
 #define MMQ_TILE_Y_FP4_K MMQ_TILE_Y_K
 
 struct block_f32_mmq {
-    float qs[MMQ_BLOCK_K_F32];
+    float qs[MMQ_ITER_K_F32];
 };
 
 struct block_f16_mmq {
-    half qs[MMQ_BLOCK_K_F16];
+    half qs[MMQ_ITER_K_F16];
 };
 
 struct block_bf16_mmq {
-    nv_bfloat16 qs[MMQ_BLOCK_K_F16];
+    nv_bfloat16 qs[MMQ_ITER_K_F16];
 };
 
-static_assert(sizeof(block_f32_mmq)  == MMQ_BLOCK_K_F32 * sizeof(int), "Unexpected block_f32_mmq size");
-static_assert(sizeof(block_f16_mmq)  == MMQ_BLOCK_K_F32 * sizeof(int), "Unexpected block_f16_mmq size");
-static_assert(sizeof(block_bf16_mmq) == MMQ_BLOCK_K_F32 * sizeof(int), "Unexpected block_bf16_mmq size");
+static_assert(sizeof(block_f32_mmq)  == MMQ_TILE_NE_K * sizeof(int), "Unexpected block_f32_mmq size");
+static_assert(sizeof(block_f16_mmq)  == MMQ_TILE_NE_K * sizeof(int), "Unexpected block_f16_mmq size");
+static_assert(sizeof(block_bf16_mmq) == MMQ_TILE_NE_K * sizeof(int), "Unexpected block_bf16_mmq size");
 
 enum ggml_cuda_mmq_sram_layout {
     GGML_CUDA_MMQ_SRAM_LAYOUT_BINARY,
@@ -167,7 +165,7 @@ struct ggml_cuda_mmq_config {
         static_assert((rows_per_warp_) ==  0 || (rows_per_warp_) == 16 || (rows_per_warp_) == 32 || (rows_per_warp_) == 64, "bad rows_per_warp");  \
         static_assert((sram_padding_)  ==  0 || (sram_padding_)  ==  1 || (sram_padding_)  ==  2 || (sram_padding_)  ==  4, "bad sram_padding");                             \
         static_assert((sram_padding_)  !=  0 || (sram_layout_) == GGML_CUDA_MMQ_SRAM_LAYOUT_BINARY, "swizzling only supported for binary layout"); \
-        static_assert((type_) == GGML_TYPE_F32 ? (K_vram_) % MMQ_BLOCK_K_F32 == 0 : (((type_) == GGML_TYPE_F16 || (type_) == GGML_TYPE_BF16) ? (K_vram_) % MMQ_BLOCK_K_F16 == 0 : (K_vram_) % 256 == 0), "bad K_vram"); \
+        static_assert((type_) == GGML_TYPE_F32 ? (K_vram_) % MMQ_ITER_K_F32 == 0 : (((type_) == GGML_TYPE_F16 || (type_) == GGML_TYPE_BF16) ? (K_vram_) % MMQ_ITER_K_F16 == 0 : (K_vram_) % 256 == 0), "bad K_vram"); \
         return ggml_cuda_mmq_config((type_), (nthreads_), (occupancy_), (I_), (J_), (rows_per_warp_), (sram_layout_), (sram_padding_), (K_vram_), (stream_k_), (fallback_)); \
     }                                                                                                                                              \
 
