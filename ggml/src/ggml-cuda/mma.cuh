@@ -85,10 +85,11 @@ namespace ggml_cuda_mma {
         DATA_LAYOUT_I_MAJOR_SCRAMBLED  = 40, // Scrambled matrix C for faster transposition (WMMA128/CDNA), convert to float to unscramble.
     };
     // Implemented mma combinations are:
-    //   - (I_MAJOR, I_MAJOR)                   -> I_MAJOR
-    //   - (I_MAJOR, I_MAJOR_MIRRORED)          -> I_MAJOR
-    //   - (I_MAJOR, J_MAJOR_MIRRORED)          -> I_MAJOR
+    //   - (I_MAJOR, I_MAJOR)                     -> I_MAJOR
+    //   - (I_MAJOR, I_MAJOR_MIRRORED)            -> I_MAJOR
+    //   - (I_MAJOR, J_MAJOR_MIRRORED)            -> I_MAJOR
     //   - (I_MAJOR_MIRRORED, I_MAJOR_MIRRORED_B) -> I_MAJOR
+    //   - (I_MAJOR_MIRRORED_B, I_MAJOR_MIRRORED) -> J_MAJOR
 
     static constexpr __device__ data_layout get_input_data_layout() {
 #if defined(AMD_WMMA_256B_AVAILABLE) || defined(VOLTA_MMA_AVAILABLE)
@@ -1580,6 +1581,12 @@ namespace ggml_cuda_mma {
         GGML_UNUSED_VARS(D, A, B);
         NO_DEVICE_CODE;
 #endif // defined(VOLTA_MMA_AVAILABLE)
+    }
+
+    static __device__ __forceinline__ void mma(
+            tile<16, 16, float, DATA_LAYOUT_J_MAJOR> & D, const tile<16, 4, half2, DATA_LAYOUT_I_MAJOR_MIRRORED_B> & A,
+            const tile<16, 4, half2, DATA_LAYOUT_I_MAJOR_MIRRORED> & B) {
+        mma(reinterpret_cast<tile<16, 16, float, DATA_LAYOUT_I_MAJOR> &>(D), B, A);
     }
 
     static __device__ __forceinline__ void mma(
