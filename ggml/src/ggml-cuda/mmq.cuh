@@ -1246,7 +1246,7 @@ static void launch_mul_mat_q_impl(ggml_backend_cuda_context & ctx, const mmq_arg
     const int nsm = ggml_cuda_info().devices[id].nsm;
     const int warp_size = ggml_cuda_info().devices[id].warp_size;
 
-    const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1);
+    const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, 0);
     GGML_ASSERT(config.nthreads % warp_size == 0);
     const int nwarps = config.nthreads / warp_size;
     const int nbytes_shared = mmq_get_nbytes_shared(config, cc);
@@ -1415,7 +1415,7 @@ static constexpr bool mmq_has_config(ggml_type type, int J, bool fallback, ggml_
 #if defined(__CUDA_ARCH_LIST__) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
     constexpr int archs[] = { __CUDA_ARCH_LIST__ };
     for (int cc : archs) {
-        if (ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1).type != GGML_TYPE_COUNT) {
+        if (ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, 0).type != GGML_TYPE_COUNT) {
             return true;
         }
     }

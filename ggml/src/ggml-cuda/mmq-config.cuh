@@ -98,6 +98,7 @@ static_assert(ggml_cuda_mmq_calc_sram_stride(GGML_CUDA_MMQ_SRAM_LAYOUT_FP4, 4) =
 // Should not affect results, only speed/register pressure/shared memory use.
 struct ggml_cuda_mmq_config {
     ggml_type                 type;          // src0->type
+    ggml_prec                 prec_acc;      // Precision of the accumulators.
     int                       nthreads;      // Number of threads per CUDA block.
     int                       occupancy;     // Targeted occupancy for the MMA kernel.
     int                       I;             // SRAM tile width in src0->ne[1]/dst->ne[0] direction.
@@ -111,10 +112,10 @@ struct ggml_cuda_mmq_config {
     int                       nstages;       // Number of cp.async pipeline stages, 0 for the regular kernel.
 
     constexpr __host__ __device__ ggml_cuda_mmq_config(
-            ggml_type type, int nthreads, int occupancy, int I, int J, int rows_per_warp,
+            ggml_type type, ggml_prec prec_acc, int nthreads, int occupancy, int I, int J, int rows_per_warp,
             ggml_cuda_mmq_sram_layout sram_layout, int sram_padding, int K_vram, bool stream_k, bool fallback,
             int nstages = 0) :
-        type(type), nthreads(nthreads), occupancy(occupancy), I(I), J(J), rows_per_warp(rows_per_warp),
+        type(type), prec_acc(prec_acc), nthreads(nthreads), occupancy(occupancy), I(I), J(J), rows_per_warp(rows_per_warp),
         sram_layout(sram_layout), sram_padding(sram_padding), K_vram(K_vram), stream_k(stream_k), fallback(fallback),
         nstages(nstages) {}
 
@@ -161,20 +162,21 @@ struct ggml_cuda_mmq_config {
     }
 };
 
-#define CASE(type_, nthreads_, occupancy_, I_, J_, rows_per_warp_, sram_layout_, sram_padding_, K_vram_, stream_k_, fallback_, nstages_)           \
-    if (type == (type_) && J == (J_) && fallback == (fallback_)) {                                                                                 \
-        static_assert((nthreads_)      %  32 == 0 && (nthreads_)      <= 512, "bad nthreads");                                                     \
-        static_assert(                               (occupancy_)     <=   8, "bad occupancy");                                                    \
-        static_assert((I_)             %  32 == 0,                            "bad I");                                                            \
-        static_assert((J_)             %   8 == 0 && (J_)             <= 128, "bad J");                                                            \
-        static_assert((rows_per_warp_) ==  0 || (rows_per_warp_) == 16 || (rows_per_warp_) == 32 || (rows_per_warp_) == 64, "bad rows_per_warp");  \
-        static_assert((sram_padding_)  ==  0 || (sram_padding_)  ==  1 || (sram_padding_)  ==  4, "bad sram_padding");                             \
+#define CASE(type_, prec_acc_, nthreads_, occupancy_, I_, J_, rows_per_warp_, sram_layout_, sram_padding_, K_vram_, stream_k_, fallback_, nstages_) \
+    if (type == (type_) && J == (J_) && fallback == (fallback_)) {                                                                                  \
+        static_assert((prec_acc_)      == GGML_PREC_F32 || (prec_acc_) == GGML_PREC_F16, "bad prec_acc");                                           \
+        static_assert((nthreads_)      %  32 == 0 && (nthreads_)      <= 512, "bad nthreads");                                                      \
+        static_assert(                               (occupancy_)     <=   8, "bad occupancy");                                                     \
+        static_assert((I_)             %  32 == 0,                            "bad I");                                                             \
+        static_assert((J_)             %   8 == 0 && (J_)             <= 128, "bad J");                                                             \
+        static_assert((rows_per_warp_) ==  0 || (rows_per_warp_) == 16 || (rows_per_warp_) == 32 || (rows_per_warp_) == 64, "bad rows_per_warp");   \
+        static_assert((sram_padding_)  ==  0 || (sram_padding_)  ==  1 || (sram_padding_)  ==  4, "bad sram_padding");                              \
         static_assert((sram_padding_)  !=  0 || (sram_layout_) == GGML_CUDA_MMQ_SRAM_LAYOUT_F32 || (sram_layout_) == GGML_CUDA_MMQ_SRAM_LAYOUT_F16 || (sram_layout_) == GGML_CUDA_MMQ_SRAM_LAYOUT_BF16, "swizzling only supported for float layouts"); \
         static_assert((type_) == GGML_TYPE_F32 ? (K_vram_) % 32 == 0 : (((type_) == GGML_TYPE_F16 || (type_) == GGML_TYPE_BF16) ? (K_vram_) % 64 == 0 : (K_vram_) % 256 == 0), "bad K_vram"); \
-        static_assert((nstages_)       ==  0 || (nstages_)       >=   2,      "bad nstages");                                                      \
-        static_assert((nstages_)       ==  0 || (sram_padding_)  %    4 == 0, "cp.async requires 16-byte aligned rows");                           \
-        return ggml_cuda_mmq_config((type_), (nthreads_), (occupancy_), (I_), (J_), (rows_per_warp_), (sram_layout_), (sram_padding_), (K_vram_), (stream_k_), (fallback_), (nstages_)); \
-    }                                                                                                                                              \
+        static_assert((nstages_)       ==  0 || (nstages_)       >=   2,      "bad nstages");                                                       \
+        static_assert((nstages_)       ==  0 || (sram_padding_)  %    4 == 0, "cp.async requires 16-byte aligned rows");                            \
+        return ggml_cuda_mmq_config((type_), (prec_acc_), (nthreads_), (occupancy_), (I_), (J_), (rows_per_warp_), (sram_layout_), (sram_padding_), (K_vram_), (stream_k_), (fallback_), (nstages_)); \
+    }                                                                                                                                               \
 
 #include "mmq-config-pascal-older.cuh"
 #include "mmq-config-pascal-dp4a.cuh"
@@ -194,12 +196,12 @@ struct ggml_cuda_mmq_config {
 #undef CASE
 
 static constexpr __host__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config(
-        const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1, const int nstages = 0) {
+        const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1, const int nstages) {
     if (nstages != 0) {
         if (blackwell_mma_available(cc) && prec_src1 == GGML_PREC_Q8) {
             return ggml_cuda_mmq_get_config_blackwell_nstages(type, J, fallback, nstages);
         }
-        return ggml_cuda_mmq_config(GGML_TYPE_COUNT, 256, 1, 128, 64, 0, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, 4, 256, false, true);
+        return ggml_cuda_mmq_config(GGML_TYPE_COUNT, GGML_PREC_F32, 256, 1, 128, 64, 0, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, 4, 256, false, true);
     }
 #ifdef GGML_USE_HGGC
     if (GGML_CUDA_CC_IS_HGGC(cc)) {
@@ -286,7 +288,7 @@ static constexpr __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config(ggml_t
 }
 
 static __host__ int ggml_cuda_mmq_get_type(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1).type;
+    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, 0).type;
 }
 
 static constexpr __device__ int ggml_cuda_mmq_get_type(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
@@ -302,7 +304,7 @@ static constexpr __device__ int ggml_cuda_mmq_get_occupancy(ggml_type type, int 
 }
 
 static __host__ int ggml_cuda_mmq_get_I(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1).I;
+    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, 0).I;
 }
 
 static constexpr __device__ int ggml_cuda_mmq_get_I(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
@@ -310,7 +312,7 @@ static constexpr __device__ int ggml_cuda_mmq_get_I(ggml_type type, int J, bool 
 }
 
 static __host__ int ggml_cuda_mmq_get_J(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1).J;
+    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, 0).J;
 }
 
 static constexpr __device__ int ggml_cuda_mmq_get_J(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
@@ -322,7 +324,7 @@ static constexpr __device__ int ggml_cuda_mmq_get_rows_per_warp(ggml_type type, 
 }
 
 static __host__ ggml_cuda_mmq_sram_layout ggml_cuda_mmq_get_sram_layout(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1).sram_layout;
+    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, 0).sram_layout;
 }
 
 static constexpr __device__ ggml_cuda_mmq_sram_layout ggml_cuda_mmq_get_sram_layout(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
@@ -334,7 +336,7 @@ static constexpr __device__ int ggml_cuda_mmq_get_sram_padding(ggml_type type, i
 }
 
 static __host__ int ggml_cuda_mmq_get_K_vram(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1).K_vram;
+    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, 0).K_vram;
 }
 
 static constexpr __device__ int ggml_cuda_mmq_get_K_vram(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
@@ -342,7 +344,7 @@ static constexpr __device__ int ggml_cuda_mmq_get_K_vram(ggml_type type, int J, 
 }
 
 static __host__ bool ggml_cuda_mmq_get_stream_k(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1).stream_k;
+    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, 0).stream_k;
 }
 
 static constexpr __device__ bool ggml_cuda_mmq_get_stream_k(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
@@ -350,7 +352,7 @@ static constexpr __device__ bool ggml_cuda_mmq_get_stream_k(ggml_type type, int 
 }
 
 static __host__ int ggml_cuda_mmq_get_fallback(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1).fallback;
+    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, 0).fallback;
 }
 
 static constexpr __device__ int ggml_cuda_mmq_get_fallback(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
@@ -369,7 +371,7 @@ static constexpr __device__ int ggml_cuda_mmq_get_nstages(ggml_type type, int J,
 // ---------------------------------------------------------------------------------------------
 
 static __host__ int ggml_cuda_mmq_get_sram_stride(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1) {
-    const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1);
+    const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, 0);
     return ggml_cuda_mmq_calc_sram_stride(config.sram_layout, config.sram_padding);
 }
 
