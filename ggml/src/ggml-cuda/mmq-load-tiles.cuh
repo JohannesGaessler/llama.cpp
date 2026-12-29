@@ -8,17 +8,17 @@
 #include "mmq-config.cuh"
 #include "quantize-unpack.cuh"
 
-template <ggml_type type, int J, bool fallback, ggml_prec prec_src1, ggml_prec prec_acc, bool use_cp_async>
+template <ggml_type type, int J, bool fallback, ggml_prec prec_src1, bool use_cp_async>
 static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_f(
         const char * __restrict__ x, int * __restrict__ x_tile,
         const int kbx0, const int i_max, const int stride) {
     using block_t = std::conditional_t<type == GGML_TYPE_F32, block_f32_mmq,
                     std::conditional_t<type == GGML_TYPE_F16, block_f16_mmq, block_bf16_mmq>>;
-    constexpr int sram_padding = ggml_cuda_mmq_get_sram_padding(type, J, fallback, prec_src1, prec_acc);
-    constexpr int sram_stride  = ggml_cuda_mmq_get_sram_stride(type, J, fallback, prec_src1, prec_acc);
+    constexpr int sram_padding = ggml_cuda_mmq_get_sram_padding(type, J, fallback, prec_src1);
+    constexpr int sram_stride  = ggml_cuda_mmq_get_sram_stride(type, J, fallback, prec_src1);
     constexpr int warp_size    = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps       = ggml_cuda_mmq_get_nthreads(type, J, fallback, prec_src1, prec_acc) / warp_size;
-    constexpr int I            = ggml_cuda_mmq_get_I(type, J, fallback, prec_src1, prec_acc);
+    constexpr int nwarps       = ggml_cuda_mmq_get_nthreads(type, J, fallback, prec_src1) / warp_size;
+    constexpr int I            = ggml_cuda_mmq_get_I(type, J, fallback, prec_src1);
 
     const block_t * x0 = (const block_t *) x + kbx0;
 
@@ -100,10 +100,10 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     GGML_UNUSED(x_gate);
 
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
 
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     int   * x_qs = (int   *)  x_tile;
     float * x_df = (float *) (x_qs + 2*MMQ_TILE_NE_K);
 
@@ -187,7 +187,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const block_q1_0 * bxi = (const block_q1_0 *) x + kbx0 + i*stride + scale_block;
 
-        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
         x_df[i*sram_stride + ksx + (staggered ? (i/8)%4 : 0)] = bxi->d;
     }
 }
@@ -197,10 +197,10 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     GGML_UNUSED(x_gate);
 
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
 
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     int   * x_qs = (int   *)  x_tile;
     float * x_df = (float *) (x_qs + 2*MMQ_TILE_NE_K);
 
@@ -264,7 +264,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const block_q2_0 * bxi = (const block_q2_0 *) x + kbx0 + i*stride + scale_block;
 
-        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
         x_df[i*sram_stride + ksx + (staggered ? (i/8)%4 : 0)] = bxi->d;
     }
 }
@@ -274,10 +274,10 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     GGML_UNUSED(x_gate);
 
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
 
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     int   * x_qs = (int   *)  x_tile;
 #if defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
     float * x_df = (float *) (x_qs + 2*MMQ_TILE_NE_K);
@@ -333,10 +333,10 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     GGML_UNUSED(x_gate);
 
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
 
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     int   * x_qs = (int   *)  x_tile;
 #if defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
     half2 * x_dm = (half2 *) (x_qs + 2*MMQ_TILE_NE_K);
@@ -392,10 +392,10 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     GGML_UNUSED(x_gate);
 
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
 
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     int   * x_qs = (int   *)  x_tile;
     float * x_df = (float *) (x_qs + MMQ_TILE_NE_K*2);
 
@@ -450,7 +450,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const block_q5_0 * bxi = (const block_q5_0 *) x + kbx0 + i*stride + kbxd;
 
-        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
         x_df[i*sram_stride + kbxd + (staggered ? (i/8)%4 : 0)] = bxi->d;
     }
 }
@@ -460,10 +460,10 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     GGML_UNUSED(x_gate);
 
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
 
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     int   * x_qs = (int   *)  x_tile;
     half2 * x_dm = (half2 *) (x_qs + 2*MMQ_TILE_NE_K);
 
@@ -516,7 +516,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const block_q5_1 * bxi = (const block_q5_1 *) x + kbx0 + i*stride + kbxd;
 
-        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
         x_dm[i*sram_stride + kbxd + (staggered ? (i/8)%4 : 0)] = bxi->dm;
     }
 }
@@ -524,10 +524,10 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 template <ggml_type type, int J, bool fallback, bool has_fusion> static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_q8_0(
         const char * __restrict__ x, const char * __restrict__ x_gate, int * __restrict__ x_tile, const int kbx0, const int i_max, const int stride) {
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
 
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     int   * x_qs = (int   *)  x_tile;
     float * x_df = (float *) (x_tile + 2*MMQ_TILE_NE_K);
 
@@ -566,7 +566,7 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
 
         const block_q8_0 * bxi = ggml_cuda_mmq_x_row<block_q8_0, has_fusion>(x, x_gate, kbx0, i, stride) + kbxd;
 
-        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
         x_df[i*sram_stride + kbxd + (staggered ? (i/8)%4 : 0)] = bxi->d;
     }
 }
@@ -578,10 +578,10 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     GGML_UNUSED(x_gate);
 
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
 
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     int   * x_qs = (int   *)  x_tile;
     float * x_df = (float *) (x_qs + 2*MMQ_TILE_NE_K);
 
@@ -619,7 +619,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
         const float    id_256   = amax_b != 0.0f ? __uint_as_float((268u << 23) - exp_bits) : 0.0f;
 
         if ((kqsx & 1) == 0) {
-            constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+            constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
             x_df[i*sram_stride + kqsx/2 + (staggered ? (i/8)%4 : 0)] = d_q8;
         }
 
@@ -665,18 +665,18 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     GGML_UNUSED(x_gate);
 
     constexpr int warp_size       = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps          = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I               = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps          = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I               = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
     constexpr int threads_per_row = MMQ_ITER_K / (4 * QR3_K);
     constexpr int nrows           = warp_size / threads_per_row;
     const int kqsx                = threadIdx.x % threads_per_row;
 
-    if constexpr (ggml_cuda_mmq_get_sram_layout(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) == GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0) {
+    if constexpr (ggml_cuda_mmq_get_sram_layout(type, J, fallback, GGML_PREC_Q8) == GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0) {
         // q3_K has blocks of size 16 with integer scales.
         // These blocks can be converted losslessly into q8_0 blocks of size 32 by applying the integer scale to the nibbles.
         // However, this is not universally faster.
 
-        constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+        constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
         int   * x_qs = (int   *)  x_tile;
         float * x_df = (float *) (x_qs + MMQ_TILE_NE_K*2);
 
@@ -697,7 +697,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
             // In Q3_K, w = d * sc * (q_u - 4) with sc in [-32, 31] and q_u in [0, 7].
             // Flipping the sign to w = (-d) * (sc * (4 - q_u)) maps sc * (4 - q_u) into [-128, 124], fitting exactly in int8_t.
             if (kqsx < 8) {
-                constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+                constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
                 x_df[i*sram_stride + kqsx + (staggered ? (i/8)%4 : 0)] = -__half2float(bxi->d);
             }
 
@@ -749,7 +749,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     } else {
         // Path without repacking the q3_k blocks to blocks of size 32.
         // They are instead kept as blocks of size 16 with the integer scale being applied to the per-superblock float scale.
-        constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+        constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
         int   * x_qs = (int   *)  x_tile;
         float * x_df = (float *) (x_qs + MMQ_TILE_NE_K*2);
 
@@ -796,7 +796,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
             const int8_t * sc8 = (const int8_t *) &sc;
             const float d = bxi->d;
-            constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+            constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
             const int pad_off = staggered ? (i/8)%4 : 0;
 
 #pragma unroll
@@ -810,9 +810,9 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 template <ggml_type type, int J, bool fallback, bool has_fusion> static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_q4_K(
         const char * __restrict__ x, const char * __restrict__ x_gate, int * __restrict__ x_tile, const int kbx0, const int i_max, const int stride) {
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
 
     int   * x_qs = (int   *)  x_tile;
     half2 * x_dm = (half2 *) (x_qs + 2*MMQ_TILE_NE_K);
@@ -864,7 +864,7 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
             const uint8_t * sc8 = (const uint8_t *) &sc32;
             const uint8_t *  m8 = (const uint8_t *)  &m32;
 
-            constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+            constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
             const int pad_off = staggered ? (i/8)%4 : 0;
 
 #ifdef FAST_FP16_AVAILABLE
@@ -889,9 +889,9 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
 template <ggml_type type, int J, bool fallback, bool has_fusion> static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_q5_K(
         const char * __restrict__ x, const char * __restrict__ x_gate, int * __restrict__ x_tile, const int kbx0, const int i_max, const int stride) {
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
 
     int   * x_qs = (int   *)  x_tile;
     half2 * x_dm = (half2 *) (x_qs + MMQ_TILE_NE_K*2);
@@ -954,7 +954,7 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
             const uint8_t * sc8 = (const uint8_t *) &sc32;
             const uint8_t *  m8 = (const uint8_t *)  &m32;
 
-            constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+            constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
             const int pad_off = staggered ? (i/8)%4 : 0;
 
 #ifdef FAST_FP16_AVAILABLE
@@ -979,9 +979,9 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
 template <ggml_type type, int J, bool fallback, bool has_fusion> static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_q6_K(
         const char * __restrict__ x, const char * __restrict__ x_gate, int * __restrict__ x_tile, const int kbx0, const int i_max, const int stride) {
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
 
     int   * x_qs = (int   *)  x_tile;
     float * x_df = (float *) (x_qs + MMQ_TILE_NE_K*2);
@@ -1016,7 +1016,7 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
         x_qs[i*sram_stride + kq1] = __vsub4(ql1 | qh1, 0x20202020);
     }
 
-    constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
 
 #pragma unroll
     for (int i0 = 0; i0 < I; i0 += nwarps*warp_size) {
@@ -1053,9 +1053,9 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     GGML_UNUSED(x_gate);
 
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
 
     int   * x_qs = (int   *)  x_tile;
     half2 * x_ds = (half2 *) (x_qs + MMQ_TILE_NE_K*2);
@@ -1093,7 +1093,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
         const float  d1q   = __half2float(bxi->d) * (((qh >> 11) & 0x0E) + 1);
         const float  delta = -1.0f + IQ1S_DELTA - (qh & 0x8000) * (2.0f*IQ1S_DELTA/0x8000);
 
-        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
         x_ds[i*sram_stride + kqsx + (staggered ? (i/8)%4 : 0)] = make_half2(d1q, d1q*delta);
     }
 }
@@ -1103,10 +1103,10 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     GGML_UNUSED(x_gate);
 
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
 
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     int   * x_qs = (int   *)  x_tile;
     float * x_df = (float *) (x_qs + MMQ_TILE_NE_K*2);
 
@@ -1145,7 +1145,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const int ls = aux32 >> 27 | 1; // (scale * 2 + 1)
         const float d = bxi->d;
-        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
         x_df[i*sram_stride + kqsx + (staggered ? (i/8)%4 : 0)] = d * ls / 8; // (d * scale + d / 2) / 4
     }
 }
@@ -1155,13 +1155,13 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     GGML_UNUSED(x_gate);
 
     constexpr int warp_size       = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps          = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I               = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps          = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I               = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
     constexpr int threads_per_row = (MMQ_ITER_K / (4 * QR2_XS)) / 2;
     constexpr int nrows           = warp_size / threads_per_row;
     const int kqsx                = threadIdx.x % threads_per_row;
 
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     int   * x_qs = (int   *)  x_tile;
     float * x_df = (float *) (x_qs + MMQ_TILE_NE_K*2);
 
@@ -1193,7 +1193,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
         const int s_max     = s0_is_max ? s0 : s1;
         const int s_min     = s0_is_max ? s1 : s0;
 
-        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
         x_df[i*sram_stride + kqsx + (staggered ? (i/8)%4 : 0)] = __half2float(bxi->d) * (float) s_max * (1.0f / 16.0f);
 
         const float r = (float) s_min / (float) s_max;
@@ -1256,14 +1256,14 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     GGML_UNUSED(x_gate);
 
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
 
     constexpr int threads_per_row = (MMQ_ITER_K / (4 * QR2_S)) / 2;
     constexpr int nrows = warp_size / threads_per_row;
     const int kqsx = threadIdx.x % threads_per_row;
 
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     int   * x_qs = (int   *)  x_tile;
     float * x_df = (float *) (x_qs + MMQ_TILE_NE_K*2);
 
@@ -1295,7 +1295,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
         const int s_max      = s0_is_max ? s0 : s1;
         const int s_min      = s0_is_max ? s1 : s0;
 
-        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
         x_df[i*sram_stride + kqsx + (staggered ? (i/8)%4 : 0)] = __half2float(bxi->d) * (float) s_max * (1.0f / 16.0f);
 
         const float r = (float) s_min / (float) s_max;
@@ -1367,10 +1367,10 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     GGML_UNUSED(x_gate);
 
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
 
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     int   * x_qs = (int   *)  x_tile;
     float * x_df = (float *) (x_qs + MMQ_TILE_NE_K*2);
 
@@ -1409,7 +1409,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const int ls = aux32 >> 28;
         const float d = bxi->d;
-        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
         x_df[i*sram_stride + kqsx + (staggered ? (i/8)%4 : 0)] = (ls*d + d/2)/2;
     }
 }
@@ -1419,10 +1419,10 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     GGML_UNUSED(x_gate);
 
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
 
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     int   * x_qs = (int   *)  x_tile;
     float * x_df = (float *) (x_qs + MMQ_TILE_NE_K*2);
 
@@ -1466,7 +1466,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const int ls = 1 + 2*((bxi->scales[kqsx/2] >> (((2*kqsx) << 1) & 0x04)) & 0x0F);
         const float d = bxi->d;
-        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
         x_df[i*sram_stride + kqsx + (staggered ? (i/8)%4 : 0)] = ls*d;
     }
 }
@@ -1474,10 +1474,10 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 template <ggml_type type, int J, bool fallback, bool has_fusion> static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_iq4_xs(
         const char * __restrict__ x, const char * __restrict__ x_gate, int * __restrict__ x_tile, const int kbx0, const int i_max, const int stride) {
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
 
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     int   * x_qs = (int   *)  x_tile;
     float * x_df = (float *) (x_qs + MMQ_TILE_NE_K*2);
 
@@ -1519,7 +1519,7 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
         const int ls = ((bxi->scales_l[(threadIdx.x % 8)/2] >> (4*(threadIdx.x % 2))) & 0x0F)
             | (((bxi->scales_h >> (2*(threadIdx.x % 8))) & 0x03) << 4);
 
-        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
         x_df[i*sram_stride + threadIdx.x % 8 + (staggered ? (i/8)%4 : 0)] = d * (ls - 32);
     }
 }
@@ -1529,10 +1529,10 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     GGML_UNUSED(x_gate);
 
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
 
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     int   * x_qs = (int   *)  x_tile;
     float * x_df = (float *) (x_qs + MMQ_TILE_NE_K*2);
 
@@ -1574,7 +1574,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const block_iq4_nl * bxi = (const block_iq4_nl *) x + kbx0 + i*stride + kbxd;
 
-        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
         x_df[i*sram_stride + kbxd + (staggered ? (i/8)%4 : 0)] = __half2float(bxi->d);
     }
 }
@@ -1586,10 +1586,10 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     GGML_UNUSED(x_gate);
 
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
 
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     int   * x_qs = (int   *)  x_tile;
     float * x_df = (float *) (x_qs + MMQ_TILE_NE_K*2);
 
@@ -1631,7 +1631,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const block_mxfp4 * bxi = (const block_mxfp4 *) x + kbx0 + i*stride + kbxd;
 
-        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
         x_df[i*sram_stride + kbxd + (staggered ? (i/8)%4 : 0)] = ggml_cuda_e8m0_to_fp32(bxi->e)*0.5f;
     }
 }
@@ -1641,16 +1641,16 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     GGML_UNUSED(x_gate);
 
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q4, GGML_PREC_F32) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q4, GGML_PREC_F32);
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q4, GGML_PREC_F32);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q4) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q4);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q4);
 
     int *      x_qs = (int *) x_tile;
     uint32_t * x_sc = (uint32_t *) (x_qs + 2 * MMQ_TILE_NE_K);
 
     const int txi = threadIdx.x;
 
-    constexpr int iter_k = ggml_cuda_mmq_get_K_vram(type, J, fallback, GGML_PREC_Q4, GGML_PREC_F32);
+    constexpr int iter_k = ggml_cuda_mmq_get_K_vram(type, J, fallback, GGML_PREC_Q4);
 
     constexpr int threads_per_row = iter_k / QK_MXFP4;  // each thread processes 1 block
     constexpr int rows_per_warp   = warp_size / threads_per_row;
@@ -1683,9 +1683,9 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 template <ggml_type type, int J, bool fallback, ggml_prec prec_src1, bool has_fusion> static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_nvfp4(
         const char * __restrict__ x, const char * __restrict__ x_gate, int * __restrict__ x_tile, const int kb0, const int i_max, const int stride) {
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, prec_src1, GGML_PREC_F32) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, prec_src1, GGML_PREC_F32);
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, prec_src1, GGML_PREC_F32);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, prec_src1) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, prec_src1);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, prec_src1);
 
     int   * x_qs = (int   *) x_tile;
     float * x_df = (float *) (x_qs + MMQ_TILE_NE_K*2);
@@ -1707,7 +1707,7 @@ template <ggml_type type, int J, bool fallback, ggml_prec prec_src1, bool has_fu
         const uint32_t * __restrict__ src_qs = reinterpret_cast<const uint32_t *>(bxi->qs);
         const int kqs = 16 * kbx;
         const int ksc = 4 * kbx;
-        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, prec_src1, GGML_PREC_F32);
+        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, prec_src1);
         const int pad_off = staggered ? (i/8)%4 : 0;
 
 #pragma unroll
@@ -1727,12 +1727,12 @@ template <ggml_type type, int J, bool fallback, ggml_prec prec_src1, bool has_fu
 template <ggml_type type, int J, bool fallback, bool has_fusion> static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_nvfp4_nvfp4(
         const char * __restrict__ x, const char * __restrict__ x_gate, int * __restrict__ x_tile, const int kbx0, const int i_max, const int stride) {
     constexpr int warp_size       = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps          = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q4, GGML_PREC_F32) / warp_size;
-    constexpr int I               = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q4, GGML_PREC_F32);
-    constexpr int iter_k          = ggml_cuda_mmq_get_K_vram(type, J, fallback, GGML_PREC_Q4, GGML_PREC_F32);
+    constexpr int nwarps          = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q4) / warp_size;
+    constexpr int I               = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q4);
+    constexpr int iter_k          = ggml_cuda_mmq_get_K_vram(type, J, fallback, GGML_PREC_Q4);
     constexpr int threads_per_row = iter_k / QK_NVFP4; // each thread processes 1 block
     constexpr int rows_per_warp   = warp_size / threads_per_row;
-    constexpr int sram_stride     = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q4, GGML_PREC_F32);
+    constexpr int sram_stride     = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q4);
 
     uint32_t * x_u32 = (uint32_t *) x_tile;
 
@@ -1770,10 +1770,10 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     GGML_UNUSED(x_gate);
 
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps    = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I         = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps    = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I         = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
 
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     int   * x_qs = (int   *)  x_tile;
     float * x_df = (float *) (x_qs + 2*MMQ_TILE_NE_K);
 
@@ -1838,7 +1838,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const block_tq1_0 * bxi = (const block_tq1_0 *) x + kbx0 + i*stride;
 
-        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
         x_df[i*sram_stride + ksx + (staggered ? (i/8)%4 : 0)] = bxi->d;
     }
 }
@@ -1849,10 +1849,10 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     GGML_UNUSED(x_gate);
 
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps    = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
-    constexpr int I         = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int nwarps    = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I         = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
 
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     int   * x_qs = (int   *)  x_tile;
     float * x_df = (float *) (x_qs + 2*MMQ_TILE_NE_K);
 
@@ -1900,7 +1900,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
         const block_tq2_0 * bxi = (const block_tq2_0 *) x + kbx0 + i*stride;
 
-        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
         x_df[i*sram_stride + ksx + (staggered ? (i/8)%4 : 0)] = bxi->d;
     }
 }

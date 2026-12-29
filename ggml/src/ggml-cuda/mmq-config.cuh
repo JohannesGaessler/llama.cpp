@@ -196,193 +196,204 @@ struct ggml_cuda_mmq_config {
 #undef CASE
 
 static constexpr __host__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config(
-        const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1, const ggml_prec prec_acc, const int nstages) {
+        const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1, const int nstages) {
     if (nstages != 0) {
-        if (blackwell_mma_available(cc) && prec_src1 == GGML_PREC_Q8 && prec_acc == GGML_PREC_F32) {
-            return ggml_cuda_mmq_get_config_blackwell_nstages(type, J, fallback, prec_acc, nstages);
+        if (blackwell_mma_available(cc) && prec_src1 == GGML_PREC_Q8) {
+            return ggml_cuda_mmq_get_config_blackwell_nstages(type, J, fallback, nstages);
         }
         return ggml_cuda_mmq_config(GGML_TYPE_COUNT, GGML_PREC_F32, 256, 1, 128, 64, 0, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, 4, 256, false, true);
     }
 #ifdef GGML_USE_HGGC
     if (GGML_CUDA_CC_IS_HGGC(cc)) {
-        return ggml_cuda_mmq_get_config_pascal_older(type, J, fallback, prec_acc);
+        return ggml_cuda_mmq_get_config_pascal_older(type, J, fallback, GGML_PREC_F32);
     }
 #endif // GGML_USE_HGGC
 #ifdef GGML_USE_HIP
     if (GGML_CUDA_CC_IS_AMD(cc)) {
         if (GGML_CUDA_CC_IS_GCN(cc)) {
-            return ggml_cuda_mmq_get_config_gcn(type, J, fallback, prec_acc);
+            return ggml_cuda_mmq_get_config_gcn(type, J, fallback, GGML_PREC_F32);
         }
         if (GGML_CUDA_CC_IS_CDNA(cc)) {
-            return ggml_cuda_mmq_get_config_cdna(type, J, fallback, prec_acc);
+            return ggml_cuda_mmq_get_config_cdna(type, J, fallback, GGML_PREC_F32);
         }
         if (GGML_CUDA_CC_IS_RDNA4(cc)) {
+            const ggml_prec prec_acc = type == GGML_TYPE_F16 ? GGML_PREC_F16 : (type == GGML_TYPE_BF16 ? GGML_PREC_BF16 : GGML_PREC_F32);
             return ggml_cuda_mmq_get_config_rdna4(type, J, fallback, prec_acc);
         }
         if (GGML_CUDA_CC_IS_RDNA4_M(cc)) {
-            return ggml_cuda_mmq_get_config_rdna3_5(type, J, fallback, prec_acc);
+            return ggml_cuda_mmq_get_config_rdna3_5(type, J, fallback, GGML_PREC_F32);
         }
         if (GGML_CUDA_CC_IS_RDNA3_5(cc)) {
-            return ggml_cuda_mmq_get_config_rdna3_5(type, J, fallback, prec_acc);
+            return ggml_cuda_mmq_get_config_rdna3_5(type, J, fallback, GGML_PREC_F32);
         }
         if (GGML_CUDA_CC_IS_RDNA3(cc)) {  // covers RDNA 3.0
-            return ggml_cuda_mmq_get_config_rdna3(type, J, fallback, prec_acc);
+            return ggml_cuda_mmq_get_config_rdna3(type, J, fallback, GGML_PREC_F32);
         }
-        return ggml_cuda_mmq_get_config_rdna2(type, J, fallback, prec_acc);
+        return ggml_cuda_mmq_get_config_rdna2(type, J, fallback, GGML_PREC_F32);
     }
 #endif // GGML_USE_HIP
     if (blackwell_mma_available(cc)) {
         // only src1 at Q4 uses the native FP4 config, higher precisions keep src1 at Q8_1
         if (prec_src1 != GGML_PREC_Q4 && (type == GGML_TYPE_NVFP4 || type == GGML_TYPE_MXFP4)) {
-            return ggml_cuda_mmq_get_config_ampere(type, J, fallback, prec_acc);
+            return ggml_cuda_mmq_get_config_ampere(type, J, fallback, GGML_PREC_F32);
         }
+        const ggml_prec prec_acc = type == GGML_TYPE_F16 ? GGML_PREC_F16 : GGML_PREC_F32;
         return ggml_cuda_mmq_get_config_blackwell(type, J, fallback, prec_acc);
     }
     if (ggml_cuda_highest_compiled_arch(cc) >= GGML_CUDA_CC_TURING) {
+        const ggml_prec prec_acc = type == GGML_TYPE_F16 ? GGML_PREC_F16 : GGML_PREC_F32;
         return ggml_cuda_mmq_get_config_ampere(type, J, fallback, prec_acc);
     }
     if (ggml_cuda_highest_compiled_arch(cc) >= GGML_CUDA_CC_VOLTA) {
+        const ggml_prec prec_acc = type == GGML_TYPE_F16 ? GGML_PREC_F16 : GGML_PREC_F32;
         return ggml_cuda_mmq_get_config_volta(type, J, fallback, prec_acc);
     }
     if (ggml_cuda_highest_compiled_arch(cc) >= GGML_CUDA_CC_DP4A) {
-        return ggml_cuda_mmq_get_config_pascal_dp4a(type, J, fallback, prec_acc);
+        return ggml_cuda_mmq_get_config_pascal_dp4a(type, J, fallback, GGML_PREC_F32);
     }
-    return ggml_cuda_mmq_get_config_pascal_older(type, J, fallback, prec_acc);
+    return ggml_cuda_mmq_get_config_pascal_older(type, J, fallback, GGML_PREC_F32);
 }
 
-static constexpr __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config(
-        ggml_type type, int J, bool fallback, ggml_prec prec_src1, ggml_prec prec_acc) {
+static constexpr __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
 #ifdef GGML_USE_HIP
 #ifdef GCN
-    return ggml_cuda_mmq_get_config_gcn(type, J, fallback, prec_acc);
+    return ggml_cuda_mmq_get_config_gcn(type, J, fallback, GGML_PREC_F32);
 #elif defined(CDNA)
-    return ggml_cuda_mmq_get_config_cdna(type, J, fallback, prec_acc);
+    return ggml_cuda_mmq_get_config_cdna(type, J, fallback, GGML_PREC_F32);
 #elif defined(RDNA4)
+    const ggml_prec prec_acc = type == GGML_TYPE_F16 ? GGML_PREC_F16 : (type == GGML_TYPE_BF16 ? GGML_PREC_BF16 : GGML_PREC_F32);
     return ggml_cuda_mmq_get_config_rdna4(type, J, fallback, prec_acc);
 #elif defined(RDNA4_M)
-    return ggml_cuda_mmq_get_config_rdna3_5(type, J, fallback, prec_acc);
+    return ggml_cuda_mmq_get_config_rdna3_5(type, J, fallback, GGML_PREC_F32);
 #elif defined(RDNA3_5)
-    return ggml_cuda_mmq_get_config_rdna3_5(type, J, fallback, prec_acc);
+    return ggml_cuda_mmq_get_config_rdna3_5(type, J, fallback, GGML_PREC_F32);
 #elif defined(RDNA3)
-    return ggml_cuda_mmq_get_config_rdna3(type, J, fallback, prec_acc);
+    return ggml_cuda_mmq_get_config_rdna3(type, J, fallback, GGML_PREC_F32);
 #else
-    return ggml_cuda_mmq_get_config_rdna2(type, J, fallback, prec_acc);
+    return ggml_cuda_mmq_get_config_rdna2(type, J, fallback, GGML_PREC_F32);
 #endif // CDNA
 #else
 #ifdef BLACKWELL_MMA_AVAILABLE
     // only src1 at Q4 uses the native FP4 config, higher precisions keep src1 at Q8_1
     if (prec_src1 != GGML_PREC_Q4 && (type == GGML_TYPE_NVFP4 || type == GGML_TYPE_MXFP4)) {
-        return ggml_cuda_mmq_get_config_ampere(type, J, fallback, prec_acc);
+        return ggml_cuda_mmq_get_config_ampere(type, J, fallback, GGML_PREC_F32);
     }
+    const ggml_prec prec_acc = type == GGML_TYPE_F16 ? GGML_PREC_F16 : GGML_PREC_F32;
     return ggml_cuda_mmq_get_config_blackwell(type, J, fallback, prec_acc);
 #elif defined(TURING_MMA_AVAILABLE)
+    const ggml_prec prec_acc = type == GGML_TYPE_F16 ? GGML_PREC_F16 : GGML_PREC_F32;
     return ggml_cuda_mmq_get_config_ampere(type, J, fallback, prec_acc);
 #elif !defined(GGML_USE_HGGC) && !defined(GGML_USE_MUSA) && __CUDA_ARCH__ >= GGML_CUDA_CC_VOLTA
+    const ggml_prec prec_acc = type == GGML_TYPE_F16 ? GGML_PREC_F16 : GGML_PREC_F32;
     return ggml_cuda_mmq_get_config_volta(type, J, fallback, prec_acc);
 #elif !defined(GGML_USE_HGGC) && !defined(GGML_USE_MUSA) && __CUDA_ARCH__ >= GGML_CUDA_CC_DP4A
-    return ggml_cuda_mmq_get_config_pascal_dp4a(type, J, fallback, prec_acc);
+    return ggml_cuda_mmq_get_config_pascal_dp4a(type, J, fallback, GGML_PREC_F32);
 #else
-    return ggml_cuda_mmq_get_config_pascal_older(type, J, fallback, prec_acc);
+    return ggml_cuda_mmq_get_config_pascal_older(type, J, fallback, GGML_PREC_F32);
 #endif // BLACKWELL_MMA_AVAILABLE
 #endif // GGML_USE_HIP
-    GGML_UNUSED_VARS(type, J, fallback, prec_src1, prec_acc);
+    GGML_UNUSED_VARS(type, J, fallback, prec_src1);
 }
 
-static __host__ int ggml_cuda_mmq_get_type(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1, const ggml_prec prec_acc) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, prec_acc, 0).type;
+static __host__ int ggml_cuda_mmq_get_type(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1) {
+    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, 0).type;
 }
 
-static constexpr __device__ int ggml_cuda_mmq_get_type(ggml_type type, int J, bool fallback, ggml_prec prec_src1, ggml_prec prec_acc) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1, prec_acc).type;
+static constexpr __device__ int ggml_cuda_mmq_get_type(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
+    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).type;
 }
 
-static constexpr __device__ int ggml_cuda_mmq_get_nthreads(ggml_type type, int J, bool fallback, ggml_prec prec_src1, ggml_prec prec_acc) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1, prec_acc).nthreads;
+static constexpr __device__ ggml_prec ggml_cuda_mmq_get_prec_acc(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
+    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).prec_acc;
 }
 
-static constexpr __device__ int ggml_cuda_mmq_get_occupancy(ggml_type type, int J, bool fallback, ggml_prec prec_src1, ggml_prec prec_acc) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1, prec_acc).occupancy;
+static constexpr __device__ int ggml_cuda_mmq_get_nthreads(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
+    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).nthreads;
 }
 
-static __host__ int ggml_cuda_mmq_get_I(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1, const ggml_prec prec_acc) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, prec_acc, 0).I;
+static constexpr __device__ int ggml_cuda_mmq_get_occupancy(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
+    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).occupancy;
 }
 
-static constexpr __device__ int ggml_cuda_mmq_get_I(ggml_type type, int J, bool fallback, ggml_prec prec_src1, ggml_prec prec_acc) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1, prec_acc).I;
+static __host__ int ggml_cuda_mmq_get_I(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1) {
+    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, 0).I;
 }
 
-static __host__ int ggml_cuda_mmq_get_J(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1, const ggml_prec prec_acc) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, prec_acc, 0).J;
+static constexpr __device__ int ggml_cuda_mmq_get_I(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
+    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).I;
 }
 
-static constexpr __device__ int ggml_cuda_mmq_get_J(ggml_type type, int J, bool fallback, ggml_prec prec_src1, ggml_prec prec_acc) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1, prec_acc).J;
+static __host__ int ggml_cuda_mmq_get_J(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1) {
+    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, 0).J;
 }
 
-static constexpr __device__ int ggml_cuda_mmq_get_rows_per_warp(ggml_type type, int J, bool fallback, ggml_prec prec_src1, ggml_prec prec_acc) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1, prec_acc).rows_per_warp;
+static constexpr __device__ int ggml_cuda_mmq_get_J(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
+    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).J;
 }
 
-static __host__ ggml_cuda_mmq_sram_layout ggml_cuda_mmq_get_sram_layout(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1, const ggml_prec prec_acc) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, prec_acc, 0).sram_layout;
+static constexpr __device__ int ggml_cuda_mmq_get_rows_per_warp(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
+    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).rows_per_warp;
 }
 
-static constexpr __device__ ggml_cuda_mmq_sram_layout ggml_cuda_mmq_get_sram_layout(ggml_type type, int J, bool fallback, ggml_prec prec_src1, ggml_prec prec_acc) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1, prec_acc).sram_layout;
+static __host__ ggml_cuda_mmq_sram_layout ggml_cuda_mmq_get_sram_layout(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1) {
+    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, 0).sram_layout;
 }
 
-static constexpr __device__ int ggml_cuda_mmq_get_sram_padding(ggml_type type, int J, bool fallback, ggml_prec prec_src1, ggml_prec prec_acc) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1, prec_acc).sram_padding;
+static constexpr __device__ ggml_cuda_mmq_sram_layout ggml_cuda_mmq_get_sram_layout(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
+    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).sram_layout;
 }
 
-static __host__ int ggml_cuda_mmq_get_K_vram(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1, const ggml_prec prec_acc) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, prec_acc, 0).K_vram;
+static constexpr __device__ int ggml_cuda_mmq_get_sram_padding(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
+    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).sram_padding;
 }
 
-static constexpr __device__ int ggml_cuda_mmq_get_K_vram(ggml_type type, int J, bool fallback, ggml_prec prec_src1, ggml_prec prec_acc) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1, prec_acc).K_vram;
+static __host__ int ggml_cuda_mmq_get_K_vram(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1) {
+    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, 0).K_vram;
 }
 
-static __host__ bool ggml_cuda_mmq_get_stream_k(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1, const ggml_prec prec_acc) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, prec_acc, 0).stream_k;
+static constexpr __device__ int ggml_cuda_mmq_get_K_vram(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
+    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).K_vram;
 }
 
-static constexpr __device__ bool ggml_cuda_mmq_get_stream_k(ggml_type type, int J, bool fallback, ggml_prec prec_src1, ggml_prec prec_acc) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1, prec_acc).stream_k;
+static __host__ bool ggml_cuda_mmq_get_stream_k(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1) {
+    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, 0).stream_k;
 }
 
-static __host__ int ggml_cuda_mmq_get_fallback(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1, const ggml_prec prec_acc) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, prec_acc, 0).fallback;
+static constexpr __device__ bool ggml_cuda_mmq_get_stream_k(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
+    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).stream_k;
 }
 
-static constexpr __device__ int ggml_cuda_mmq_get_fallback(ggml_type type, int J, bool fallback, ggml_prec prec_src1, ggml_prec prec_acc) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1, prec_acc).fallback;
+static __host__ int ggml_cuda_mmq_get_fallback(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1) {
+    return ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, 0).fallback;
 }
 
-static constexpr __device__ int ggml_cuda_mmq_get_nstages(ggml_type type, int J, bool fallback, ggml_prec prec_src1, ggml_prec prec_acc) {
+static constexpr __device__ int ggml_cuda_mmq_get_fallback(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
+    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).fallback;
+}
+
+static constexpr __device__ int ggml_cuda_mmq_get_nstages(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
 #ifdef CP_ASYNC_AVAILABLE
-    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1, prec_acc).nstages;
+    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).nstages;
 #else
-    GGML_UNUSED_VARS(type, J, fallback, prec_src1, prec_acc);
+    GGML_UNUSED_VARS(type, J, fallback, prec_src1);
     return 0;
 #endif // CP_ASYNC_AVAILABLE
 }
 
 // ---------------------------------------------------------------------------------------------
 
-static __host__ int ggml_cuda_mmq_get_sram_stride(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1, const ggml_prec prec_acc) {
-    const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, prec_acc, 0);
+static __host__ int ggml_cuda_mmq_get_sram_stride(const ggml_type type, const int J, const bool fallback, const int cc, const ggml_prec prec_src1) {
+    const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, 0);
     return ggml_cuda_mmq_calc_sram_stride(config.sram_layout, config.sram_padding);
 }
 
-static constexpr __device__ int ggml_cuda_mmq_get_sram_stride(ggml_type type, int J, bool fallback, ggml_prec prec_src1, ggml_prec prec_acc) {
-    const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(type, J, fallback, prec_src1, prec_acc);
+static constexpr __device__ int ggml_cuda_mmq_get_sram_stride(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
+    const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(type, J, fallback, prec_src1);
     return ggml_cuda_mmq_calc_sram_stride(config.sram_layout, config.sram_padding);
 }
 
-static constexpr __device__ bool ggml_cuda_mmq_get_sram_staggered(ggml_type type, int J, bool fallback, ggml_prec prec_src1, ggml_prec prec_acc) {
-    const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(type, J, fallback, prec_src1, prec_acc);
+static constexpr __device__ bool ggml_cuda_mmq_get_sram_staggered(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
+    const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(type, J, fallback, prec_src1);
     return !config.use_mma() && config.sram_padding == 4;
 }
 
@@ -466,44 +477,42 @@ static __host__ bool ggml_cuda_mmq_moe_pipe_ok(
     return (has_fusion || 100*ntiles >= 90*nsm*nwaves) && ntiles < INT_MAX/2;
 }
 
-template <ggml_type type, ggml_prec prec_src1, ggml_prec prec_acc>
+template <ggml_type type, ggml_prec prec_src1>
 void mul_mat_q_case(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream);
 
-#define DECL_MMQ_CASE(type, prec_src1, prec_acc)                                             \
-    template void mul_mat_q_case<type, prec_src1, prec_acc>(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream)
+#define DECL_MMQ_CASE(type, prec_src1)                                             \
+    template void mul_mat_q_case<type, prec_src1>(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream)
 
-extern DECL_MMQ_CASE(GGML_TYPE_F32,     GGML_PREC_F32,  GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_F16,     GGML_PREC_F16,  GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_F16,     GGML_PREC_F16,  GGML_PREC_F16);
-extern DECL_MMQ_CASE(GGML_TYPE_BF16,    GGML_PREC_BF16, GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_BF16,    GGML_PREC_BF16, GGML_PREC_BF16);
+extern DECL_MMQ_CASE(GGML_TYPE_F32,     GGML_PREC_F32);
+extern DECL_MMQ_CASE(GGML_TYPE_F16,     GGML_PREC_F16);
+extern DECL_MMQ_CASE(GGML_TYPE_BF16,    GGML_PREC_BF16);
 
-extern DECL_MMQ_CASE(GGML_TYPE_Q1_0,    GGML_PREC_Q8,   GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_Q2_0,    GGML_PREC_Q8,   GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_TQ1_0,   GGML_PREC_Q8,   GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_TQ2_0,   GGML_PREC_Q8,   GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_Q4_0,    GGML_PREC_Q8,   GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_Q4_1,    GGML_PREC_Q8,   GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_Q5_0,    GGML_PREC_Q8,   GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_Q5_1,    GGML_PREC_Q8,   GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_Q8_0,    GGML_PREC_Q8,   GGML_PREC_F32);
+extern DECL_MMQ_CASE(GGML_TYPE_Q1_0,    GGML_PREC_Q8);
+extern DECL_MMQ_CASE(GGML_TYPE_Q2_0,    GGML_PREC_Q8);
+extern DECL_MMQ_CASE(GGML_TYPE_TQ1_0,   GGML_PREC_Q8);
+extern DECL_MMQ_CASE(GGML_TYPE_TQ2_0,   GGML_PREC_Q8);
+extern DECL_MMQ_CASE(GGML_TYPE_Q4_0,    GGML_PREC_Q8);
+extern DECL_MMQ_CASE(GGML_TYPE_Q4_1,    GGML_PREC_Q8);
+extern DECL_MMQ_CASE(GGML_TYPE_Q5_0,    GGML_PREC_Q8);
+extern DECL_MMQ_CASE(GGML_TYPE_Q5_1,    GGML_PREC_Q8);
+extern DECL_MMQ_CASE(GGML_TYPE_Q8_0,    GGML_PREC_Q8);
 // -----------------------------------------
-extern DECL_MMQ_CASE(GGML_TYPE_Q2_K,    GGML_PREC_Q8,   GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_Q3_K,    GGML_PREC_Q8,   GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_Q4_K,    GGML_PREC_Q8,   GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_Q5_K,    GGML_PREC_Q8,   GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_Q6_K,    GGML_PREC_Q8,   GGML_PREC_F32);
+extern DECL_MMQ_CASE(GGML_TYPE_Q2_K,    GGML_PREC_Q8);
+extern DECL_MMQ_CASE(GGML_TYPE_Q3_K,    GGML_PREC_Q8);
+extern DECL_MMQ_CASE(GGML_TYPE_Q4_K,    GGML_PREC_Q8);
+extern DECL_MMQ_CASE(GGML_TYPE_Q5_K,    GGML_PREC_Q8);
+extern DECL_MMQ_CASE(GGML_TYPE_Q6_K,    GGML_PREC_Q8);
 // -----------------------------------------
-extern DECL_MMQ_CASE(GGML_TYPE_IQ1_S,   GGML_PREC_Q8,   GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_IQ2_XXS, GGML_PREC_Q8,   GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_IQ2_XS,  GGML_PREC_Q8,   GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_IQ2_S,   GGML_PREC_Q8,   GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_IQ3_XXS, GGML_PREC_Q8,   GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_IQ3_S,   GGML_PREC_Q8,   GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_IQ4_NL,  GGML_PREC_Q8,   GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_IQ4_XS,  GGML_PREC_Q8,   GGML_PREC_F32);
+extern DECL_MMQ_CASE(GGML_TYPE_IQ1_S,   GGML_PREC_Q8);
+extern DECL_MMQ_CASE(GGML_TYPE_IQ2_XXS, GGML_PREC_Q8);
+extern DECL_MMQ_CASE(GGML_TYPE_IQ2_XS,  GGML_PREC_Q8);
+extern DECL_MMQ_CASE(GGML_TYPE_IQ2_S,   GGML_PREC_Q8);
+extern DECL_MMQ_CASE(GGML_TYPE_IQ3_XXS, GGML_PREC_Q8);
+extern DECL_MMQ_CASE(GGML_TYPE_IQ3_S,   GGML_PREC_Q8);
+extern DECL_MMQ_CASE(GGML_TYPE_IQ4_NL,  GGML_PREC_Q8);
+extern DECL_MMQ_CASE(GGML_TYPE_IQ4_XS,  GGML_PREC_Q8);
 // -----------------------------------------
-extern DECL_MMQ_CASE(GGML_TYPE_MXFP4,   GGML_PREC_Q8,   GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_NVFP4,   GGML_PREC_Q8,   GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_MXFP4,   GGML_PREC_Q4,   GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_NVFP4,   GGML_PREC_Q4,   GGML_PREC_F32);
+extern DECL_MMQ_CASE(GGML_TYPE_MXFP4,   GGML_PREC_Q8);
+extern DECL_MMQ_CASE(GGML_TYPE_NVFP4,   GGML_PREC_Q8);
+extern DECL_MMQ_CASE(GGML_TYPE_MXFP4,   GGML_PREC_Q4);
+extern DECL_MMQ_CASE(GGML_TYPE_NVFP4,   GGML_PREC_Q4);

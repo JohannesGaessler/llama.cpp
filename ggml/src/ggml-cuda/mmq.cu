@@ -10,109 +10,100 @@
 #include <climits>
 #include <cstdint>
 
-static void ggml_cuda_mul_mat_q_switch_type(
-        ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream, const ggml_prec prec_src1, const ggml_prec prec_acc) {
+static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream, const ggml_prec prec_src1) {
     switch (args.type_x) {
         case GGML_TYPE_F32:
-            mul_mat_q_case<GGML_TYPE_F32, GGML_PREC_F32, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_F32, GGML_PREC_F32>(ctx, args, stream);
             break;
         case GGML_TYPE_F16:
-            if (prec_acc == GGML_PREC_F16) {
-                mul_mat_q_case<GGML_TYPE_F16, GGML_PREC_F16, GGML_PREC_F16>(ctx, args, stream);
-                break;
-            }
-            mul_mat_q_case<GGML_TYPE_F16, GGML_PREC_F16, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_F16, GGML_PREC_F16>(ctx, args, stream);
             break;
         case GGML_TYPE_BF16:
-            if (prec_acc == GGML_PREC_BF16) {
-                mul_mat_q_case<GGML_TYPE_BF16, GGML_PREC_BF16, GGML_PREC_BF16>(ctx, args, stream);
-                break;
-            }
-            mul_mat_q_case<GGML_TYPE_BF16, GGML_PREC_BF16, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_BF16, GGML_PREC_BF16>(ctx, args, stream);
             break;
         case GGML_TYPE_Q1_0:
-            mul_mat_q_case<GGML_TYPE_Q1_0, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_Q1_0, GGML_PREC_Q8>(ctx, args, stream);
             break;
         case GGML_TYPE_Q2_0:
-            mul_mat_q_case<GGML_TYPE_Q2_0, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_Q2_0, GGML_PREC_Q8>(ctx, args, stream);
             break;
         case GGML_TYPE_Q4_0:
-            mul_mat_q_case<GGML_TYPE_Q4_0, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_Q4_0, GGML_PREC_Q8>(ctx, args, stream);
             break;
         case GGML_TYPE_Q4_1:
-            mul_mat_q_case<GGML_TYPE_Q4_1, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_Q4_1, GGML_PREC_Q8>(ctx, args, stream);
             break;
         case GGML_TYPE_Q5_0:
-            mul_mat_q_case<GGML_TYPE_Q5_0, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_Q5_0, GGML_PREC_Q8>(ctx, args, stream);
             break;
         case GGML_TYPE_Q5_1:
-            mul_mat_q_case<GGML_TYPE_Q5_1, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_Q5_1, GGML_PREC_Q8>(ctx, args, stream);
             break;
         case GGML_TYPE_Q8_0:
-            mul_mat_q_case<GGML_TYPE_Q8_0, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_Q8_0, GGML_PREC_Q8>(ctx, args, stream);
             break;
         case GGML_TYPE_TQ1_0:
-            mul_mat_q_case<GGML_TYPE_TQ1_0, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_TQ1_0, GGML_PREC_Q8>(ctx, args, stream);
             break;
         case GGML_TYPE_TQ2_0:
-            mul_mat_q_case<GGML_TYPE_TQ2_0, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_TQ2_0, GGML_PREC_Q8>(ctx, args, stream);
             break;
 // -----------------------------------------------------------------------
         case GGML_TYPE_Q2_K:
-            mul_mat_q_case<GGML_TYPE_Q2_K, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_Q2_K, GGML_PREC_Q8>(ctx, args, stream);
             break;
         case GGML_TYPE_Q3_K:
-            mul_mat_q_case<GGML_TYPE_Q3_K, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_Q3_K, GGML_PREC_Q8>(ctx, args, stream);
             break;
         case GGML_TYPE_Q4_K:
-            mul_mat_q_case<GGML_TYPE_Q4_K, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_Q4_K, GGML_PREC_Q8>(ctx, args, stream);
             break;
         case GGML_TYPE_Q5_K:
-            mul_mat_q_case<GGML_TYPE_Q5_K, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_Q5_K, GGML_PREC_Q8>(ctx, args, stream);
             break;
         case GGML_TYPE_Q6_K:
-            mul_mat_q_case<GGML_TYPE_Q6_K, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_Q6_K, GGML_PREC_Q8>(ctx, args, stream);
             break;
 // -----------------------------------------------------------------------
         case GGML_TYPE_IQ1_S:
-            mul_mat_q_case<GGML_TYPE_IQ1_S, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_IQ1_S, GGML_PREC_Q8>(ctx, args, stream);
             break;
         case GGML_TYPE_IQ2_XXS:
-            mul_mat_q_case<GGML_TYPE_IQ2_XXS, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_IQ2_XXS, GGML_PREC_Q8>(ctx, args, stream);
             break;
         case GGML_TYPE_IQ2_XS:
-            mul_mat_q_case<GGML_TYPE_IQ2_XS, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_IQ2_XS, GGML_PREC_Q8>(ctx, args, stream);
             break;
         case GGML_TYPE_IQ2_S:
-            mul_mat_q_case<GGML_TYPE_IQ2_S, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_IQ2_S, GGML_PREC_Q8>(ctx, args, stream);
             break;
         case GGML_TYPE_IQ3_XXS:
-            mul_mat_q_case<GGML_TYPE_IQ3_XXS, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_IQ3_XXS, GGML_PREC_Q8>(ctx, args, stream);
             break;
         case GGML_TYPE_IQ3_S:
-            mul_mat_q_case<GGML_TYPE_IQ3_S, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_IQ3_S, GGML_PREC_Q8>(ctx, args, stream);
             break;
         case GGML_TYPE_IQ4_XS:
-            mul_mat_q_case<GGML_TYPE_IQ4_XS, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_IQ4_XS, GGML_PREC_Q8>(ctx, args, stream);
             break;
         case GGML_TYPE_IQ4_NL:
-            mul_mat_q_case<GGML_TYPE_IQ4_NL, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_IQ4_NL, GGML_PREC_Q8>(ctx, args, stream);
             break;
 // -----------------------------------------------------------------------
         case GGML_TYPE_MXFP4:
             // src1 at Q4 uses the native FP4 instructions, which are Blackwell-only
             if (prec_src1 == GGML_PREC_Q4) {
-                mul_mat_q_case<GGML_TYPE_MXFP4, GGML_PREC_Q4, GGML_PREC_F32>(ctx, args, stream);
+                mul_mat_q_case<GGML_TYPE_MXFP4, GGML_PREC_Q4>(ctx, args, stream);
                 break;
             }
-            mul_mat_q_case<GGML_TYPE_MXFP4, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_MXFP4, GGML_PREC_Q8>(ctx, args, stream);
             break;
         case GGML_TYPE_NVFP4:
             if (prec_src1 == GGML_PREC_Q4) {
-                mul_mat_q_case<GGML_TYPE_NVFP4, GGML_PREC_Q4, GGML_PREC_F32>(ctx, args, stream);
+                mul_mat_q_case<GGML_TYPE_NVFP4, GGML_PREC_Q4>(ctx, args, stream);
                 break;
             }
-            mul_mat_q_case<GGML_TYPE_NVFP4, GGML_PREC_Q8, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_NVFP4, GGML_PREC_Q8>(ctx, args, stream);
             break;
         default:
             GGML_ABORT("fatal error");
@@ -175,29 +166,15 @@ ggml_prec ggml_cuda_mmq_get_prec_src1(const ggml_type type, const ggml_prec prec
     return GGML_PREC_Q4;
 }
 
-static ggml_prec ggml_cuda_mmq_get_prec_acc(const ggml_type type, const int cc) {
-    if (type == GGML_TYPE_F16) {
-        if (GGML_CUDA_CC_IS_RDNA4(cc) || volta_mma_available(cc) || turing_mma_available(cc)) {
-            return GGML_PREC_F16;
-        }
-    }
-    if (type == GGML_TYPE_BF16) {
-        if (GGML_CUDA_CC_IS_RDNA4(cc)) {
-            return GGML_PREC_BF16;
-        }
-    }
-    return GGML_PREC_F32;
-}
-
 // Tile width in ne11 (dense) / ne12 (MoE) direction with the fewest tiles that fits into shared memory, 0 if there is none.
 static int ggml_cuda_mmq_get_J_best(
         const ggml_type type, const int64_t ncols, const bool fallback, const int cc, const size_t smpbo, const ggml_prec prec_src1,
-        const ggml_prec prec_acc, int * nthreads_best = nullptr) {
+        int * nthreads_best = nullptr) {
     int J_best        = 0;
     int ntiles_J_best = INT_MAX;
 
     for (int J = 8; J <= 128 && ntiles_J_best > 1; J += 8) {
-        const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, prec_acc, 0);
+        const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1, 0);
         if (config.type == GGML_TYPE_COUNT) {
             continue;
         }
@@ -296,7 +273,6 @@ void ggml_cuda_mul_mat_q(
 
     // With fusion dst can be the GLU output, not a MUL_MAT; the src1 precision requested by the fused MUL_MATs is in the fusion args.
     const ggml_prec prec_src1 = ggml_cuda_mmq_get_prec_src1(src0->type, fusion ? fusion->prec_src1 : ggml_prec_get_src(dst, 1), cc);
-    const ggml_prec prec_acc  = ggml_cuda_mmq_get_prec_acc(src0->type, cc);
 
     const bool use_native_fp4 = prec_src1 == GGML_PREC_Q4;
     const size_t y_block_size       = use_native_fp4 ? sizeof(block_fp4_mmq) : sizeof(block_q8_1_mmq);
@@ -321,7 +297,7 @@ void ggml_cuda_mul_mat_q(
 
         // MoE: try a 2-stage config first, with tiles wider than the mean tokens per expert.
         auto get_config_pipe = [&](const int J) {
-            const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(src0->type, J, fallback, cc, prec_src1, prec_acc, 2);
+            const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(src0->type, J, fallback, cc, prec_src1, 2);
             return config.type != GGML_TYPE_COUNT && (size_t) ggml_cuda_mmq_kq_pipe_nbytes_shared(config) <= smpbo;
         };
         if (ids && !fallback && ne13 == 1 && ncols_opt >= GGML_CUDA_MMQ_KQ_PIPE_J_MIN && ncols_opt <= 128 &&
@@ -330,7 +306,7 @@ void ggml_cuda_mul_mat_q(
                 if (!get_config_pipe(J)) {
                     continue;
                 }
-                const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(src0->type, J, fallback, cc, prec_src1, prec_acc, 2);
+                const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(src0->type, J, fallback, cc, prec_src1, 2);
                 if (ggml_cuda_mmq_moe_pipe_ok(config, fusion_device.gate != nullptr, src0->data, fusion_device.gate,
                         ne01, ne00, ne12*ids->ne[0], ne02, ggml_cuda_info().devices[id].nsm)) {
                     J_best        = J;
@@ -341,7 +317,7 @@ void ggml_cuda_mul_mat_q(
             }
         }
         if (nstages_best == 0) {
-            J_best = ggml_cuda_mmq_get_J_best(src0->type, ncols_opt, fallback, cc, smpbo, prec_src1, prec_acc, &nthreads_best);
+            J_best = ggml_cuda_mmq_get_J_best(src0->type, ncols_opt, fallback, cc, smpbo, prec_src1, &nthreads_best);
         }
     }
     GGML_ASSERT(J_best > 0);
@@ -446,7 +422,7 @@ void ggml_cuda_mul_mat_q(
                 ne02, ne12, x_s02, y_s12, s2,
                 ne03, ne13, x_s03, y_s13, s3,
                 ntj, J_best, fusion_device, 0, y_s11};
-            ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1, prec_acc);
+            ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1);
             return;
         }
 
@@ -488,7 +464,7 @@ void ggml_cuda_mul_mat_q(
             ne02, ne12, s02, s12, s2,
             ne03, ne13, s03, s13, s3,
             ntj, J_best, fusion_device};
-        ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1, prec_acc);
+        ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1);
         return;
     }
 
@@ -547,7 +523,7 @@ void ggml_cuda_mul_mat_q(
             ne03, ne13, x_s03, 0, s3,
             ntj, J_best, fusion_device, 0, (ne10 / k_vram) * MMQ_TILE_NE_K};
 
-        ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1, prec_acc);
+        ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1);
         return;
     }
 
@@ -601,7 +577,7 @@ void ggml_cuda_mul_mat_q(
         ne03, ne13, s03, s13, s3,
         ntj, J_best, fusion_device, nstages_best};
 
-    ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1, prec_acc);
+    ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1);
 }
 
 bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t n_experts) {
@@ -776,12 +752,11 @@ bool ggml_cuda_mmq_fusion_is_efficient(
     // Same tile width as ggml_cuda_mul_mat_q; the fused kernel has no fallback and writes I/2 output rows per tile.
     const bool      fallback  = false;
     const ggml_prec prec_src1 = ggml_cuda_mmq_get_prec_src1(type, prec_requested, cc);
-    const ggml_prec prec_acc  = ggml_cuda_mmq_get_prec_acc(type, cc);
-    const int       J_best    = ggml_cuda_mmq_get_J_best(type, ncols, fallback, cc, smpbo, prec_src1, prec_acc);
+    const int       J_best    = ggml_cuda_mmq_get_J_best(type, ncols, fallback, cc, smpbo, prec_src1);
     if (J_best == 0) {
         return false;
     }
-    const int64_t nrows_tile = ggml_cuda_mmq_get_config(type, J_best, fallback, cc, prec_src1, prec_acc, 0).I / 2;
+    const int64_t nrows_tile = ggml_cuda_mmq_get_config(type, J_best, fallback, cc, prec_src1, 0).I / 2;
     const int64_t ntiles     = (ncols + J_best - 1)/J_best * ((nrows_x + nrows_tile - 1)/nrows_tile) * nchannels;
     // Same condition as launch_mul_mat_q uses to run the stream-k kernel with one block per tile.
     const int64_t tiles_nwaves             = (ntiles + nsm - 1) / nsm;

@@ -85,7 +85,8 @@ static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_conf
 }
 
 // Pipelined MoE kernel, only for J with a regular config (it uses its load_tiles and vec_dot).
-static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config_blackwell_nstages(ggml_type type, int J, bool fallback, ggml_prec prec_acc, int nstages) {
+static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config_blackwell_nstages(ggml_type type, int J, bool fallback, int nstages) {
+    constexpr ggml_prec prec_acc = GGML_PREC_F32;
     if (nstages == 2) {
         CASE(GGML_TYPE_Q4_K,   GGML_PREC_F32, 256, 1, 128,  8, 16, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_1, 4, MMQ_ITER_K, false, false, 2);
         CASE(GGML_TYPE_Q4_K,   GGML_PREC_F32, 256, 1, 128, 16, 16, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_1, 4, MMQ_ITER_K, false, false, 2);
