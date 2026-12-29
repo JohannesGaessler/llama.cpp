@@ -1,4 +1,4 @@
-static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config_blackwell(ggml_type type, int J, bool fallback) {
+static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config_blackwell(ggml_type type, int J, bool fallback, ggml_prec prec_acc) {
     CASE(GGML_TYPE_F32, GGML_PREC_F32, 128, 4,  64,   8, 16, GGML_CUDA_MMQ_SRAM_LAYOUT_F32, 0, MMQ_ITER_K_F32, true, true, 2);
     CASE(GGML_TYPE_F32, GGML_PREC_F32, 128, 4,  64,  16, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_F32, 0, MMQ_ITER_K_F32, true, true, 2);
     CASE(GGML_TYPE_F32, GGML_PREC_F32, 256, 2, 128,  32, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_F32, 0, MMQ_ITER_K_F32, true, true, 2);
@@ -22,6 +22,18 @@ static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_conf
     CASE(GGML_TYPE_F16, GGML_PREC_F32, 256, 2, 128,  40, 16, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, false, 2);
     CASE(GGML_TYPE_F16, GGML_PREC_F32, 256, 2, 128,  48, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, false, 2);
     CASE(GGML_TYPE_F16, GGML_PREC_F32, 256, 2, 128,  64, 64, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, false, 2);
+
+    CASE(GGML_TYPE_F16, GGML_PREC_F16, 128, 4,  64,   8, 16, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, true, 2);
+    CASE(GGML_TYPE_F16, GGML_PREC_F16, 128, 4,  64,  16, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, true, 2);
+    CASE(GGML_TYPE_F16, GGML_PREC_F16, 256, 2, 128,  32, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, true, 2);
+    CASE(GGML_TYPE_F16, GGML_PREC_F16, 256, 2, 128,  64, 64, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, true, 2);
+    CASE(GGML_TYPE_F16, GGML_PREC_F16, 128, 4,  64,   8, 16, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, false, 2);
+    CASE(GGML_TYPE_F16, GGML_PREC_F16, 128, 4,  64,  16, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, false, 2);
+    CASE(GGML_TYPE_F16, GGML_PREC_F16, 256, 2, 128,  24, 16, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, false, 2);
+    CASE(GGML_TYPE_F16, GGML_PREC_F16, 256, 2, 128,  32, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, false, 2);
+    CASE(GGML_TYPE_F16, GGML_PREC_F16, 256, 2, 128,  40, 16, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, false, 2);
+    CASE(GGML_TYPE_F16, GGML_PREC_F16, 256, 2, 128,  48, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, false, 2);
+    CASE(GGML_TYPE_F16, GGML_PREC_F16, 256, 2, 128,  64, 64, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, false, 2);
 
     CASE(GGML_TYPE_BF16, GGML_PREC_F32, 128, 4,  64,   8, 16, GGML_CUDA_MMQ_SRAM_LAYOUT_BF16, 0, MMQ_ITER_K_F16, true, true, 2);
     CASE(GGML_TYPE_BF16, GGML_PREC_F32, 128, 4,  64,  16, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_BF16, 0, MMQ_ITER_K_F16, true, true, 2);
@@ -69,11 +81,11 @@ static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_conf
     CASE(GGML_TYPE_NVFP4, GGML_PREC_F32, 256, 1, 128, 112, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_FP4, 4, MMQ_ITER_K_FP4, true, false, 0);
     CASE(GGML_TYPE_NVFP4, GGML_PREC_F32, 256, 1, 128, 128, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_FP4, 4, MMQ_ITER_K_FP4, true, false, 0);
 
-    return ggml_cuda_mmq_get_config_ampere(type, J, fallback);
+    return ggml_cuda_mmq_get_config_ampere(type, J, fallback, prec_acc);
 }
 
 // Pipelined MoE kernel, only for J with a regular config (it uses its load_tiles and vec_dot).
-static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config_blackwell_nstages(ggml_type type, int J, bool fallback, int nstages) {
+static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config_blackwell_nstages(ggml_type type, int J, bool fallback, ggml_prec prec_acc, int nstages) {
     if (nstages == 2) {
         CASE(GGML_TYPE_Q4_K,   GGML_PREC_F32, 256, 1, 128,  8, 16, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_1, 4, MMQ_ITER_K, false, false, 2);
         CASE(GGML_TYPE_Q4_K,   GGML_PREC_F32, 256, 1, 128, 16, 16, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_1, 4, MMQ_ITER_K, false, false, 2);

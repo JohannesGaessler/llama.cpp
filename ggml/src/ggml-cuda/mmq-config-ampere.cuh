@@ -1,4 +1,4 @@
-static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config_ampere(ggml_type type, int J, bool fallback) {
+static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config_ampere(ggml_type type, int J, bool fallback, ggml_prec prec_acc) {
     CASE(GGML_TYPE_F32, GGML_PREC_F32, 256, 2, 128,   8, 16, GGML_CUDA_MMQ_SRAM_LAYOUT_F32, 0, MMQ_ITER_K_F32, true, true, 2);
     CASE(GGML_TYPE_F32, GGML_PREC_F32, 256, 2, 128,  16, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_F32, 0, MMQ_ITER_K_F32, true, true, 2);
     CASE(GGML_TYPE_F32, GGML_PREC_F32, 256, 2, 128,  32, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_F32, 0, MMQ_ITER_K_F32, true, true, 2);
@@ -22,6 +22,18 @@ static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_conf
     CASE(GGML_TYPE_F16, GGML_PREC_F32, 256, 2, 128,  40, 16, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, false, 2);
     CASE(GGML_TYPE_F16, GGML_PREC_F32, 256, 2, 128,  48, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, false, 2);
     CASE(GGML_TYPE_F16, GGML_PREC_F32, 256, 2, 128,  64, 64, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, false, 2);
+
+    CASE(GGML_TYPE_F16, GGML_PREC_F16, 256, 2, 128,   8, 16, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, true, 2);
+    CASE(GGML_TYPE_F16, GGML_PREC_F16, 256, 2, 128,  16, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, true, 2);
+    CASE(GGML_TYPE_F16, GGML_PREC_F16, 256, 2, 128,  32, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, true, 2);
+    CASE(GGML_TYPE_F16, GGML_PREC_F16, 256, 2, 128,  64, 64, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, true, 2);
+    CASE(GGML_TYPE_F16, GGML_PREC_F16, 256, 2, 128,   8, 16, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, false, 2);
+    CASE(GGML_TYPE_F16, GGML_PREC_F16, 256, 2, 128,  16, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, false, 2);
+    CASE(GGML_TYPE_F16, GGML_PREC_F16, 256, 2, 128,  24, 16, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, false, 2);
+    CASE(GGML_TYPE_F16, GGML_PREC_F16, 256, 2, 128,  32, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, false, 2);
+    CASE(GGML_TYPE_F16, GGML_PREC_F16, 256, 2, 128,  40, 16, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, false, 2);
+    CASE(GGML_TYPE_F16, GGML_PREC_F16, 256, 2, 128,  48, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, false, 2);
+    CASE(GGML_TYPE_F16, GGML_PREC_F16, 256, 2, 128,  64, 64, GGML_CUDA_MMQ_SRAM_LAYOUT_F16, 0, MMQ_ITER_K_F16, true, false, 2);
 
     CASE(GGML_TYPE_BF16, GGML_PREC_F32, 256, 2, 128,   8, 16, GGML_CUDA_MMQ_SRAM_LAYOUT_BF16, 0, MMQ_ITER_K_F16, true, true, 2);
     CASE(GGML_TYPE_BF16, GGML_PREC_F32, 256, 2, 128,  16, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_BF16, 0, MMQ_ITER_K_F16, true, true, 2);

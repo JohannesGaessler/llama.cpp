@@ -1,4 +1,4 @@
-static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config_cdna(ggml_type type, int J, bool fallback) {
+static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config_cdna(ggml_type type, int J, bool fallback, ggml_prec prec_acc) {
     CASE(GGML_TYPE_F32, GGML_PREC_F32, 256, 2,  64,  16, 16, GGML_CUDA_MMQ_SRAM_LAYOUT_F32, 4, MMQ_ITER_K_F32, true, true, 0);
     CASE(GGML_TYPE_F32, GGML_PREC_F32, 256, 2,  64,  32, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_F32, 4, MMQ_ITER_K_F32, true, true, 0);
     CASE(GGML_TYPE_F32, GGML_PREC_F32, 512, 2, 128,  64, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_F32, 4, MMQ_ITER_K_F32, true, true, 0);

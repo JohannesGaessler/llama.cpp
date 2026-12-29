@@ -1,4 +1,4 @@
-static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config_pascal_dp4a(ggml_type type, int J, bool fallback) {
+static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config_pascal_dp4a(ggml_type type, int J, bool fallback, ggml_prec prec_acc) {
     CASE(GGML_TYPE_F32, GGML_PREC_F32, 256, 2,  64,   8,  0, GGML_CUDA_MMQ_SRAM_LAYOUT_F32, 4, MMQ_ITER_K_F32, true, true, 0);
     CASE(GGML_TYPE_F32, GGML_PREC_F32, 512, 2, 128,  16,  0, GGML_CUDA_MMQ_SRAM_LAYOUT_F32, 4, MMQ_ITER_K_F32, true, true, 0);
     CASE(GGML_TYPE_F32, GGML_PREC_F32, 256, 2, 128,  32,  0, GGML_CUDA_MMQ_SRAM_LAYOUT_F32, 4, MMQ_ITER_K_F32, true, true, 0);

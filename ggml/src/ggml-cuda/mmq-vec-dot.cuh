@@ -7,40 +7,58 @@
 
 using namespace ggml_cuda_mma;
 
-template <ggml_type type, int J, bool fallback, ggml_prec prec_src1>
+template <ggml_type type, int J, bool fallback, ggml_prec prec_src1, ggml_prec prec_acc, typename acc_t>
 static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
-        const int * __restrict__ x, const int * __restrict__ y, float * __restrict__ sum, const int k00) {
+        const int * __restrict__ x, const int * __restrict__ y, acc_t * __restrict__ sum, const int k00) {
     GGML_UNUSED(k00);
     using pack_t = std::conditional_t<type == GGML_TYPE_F32, float,
                    std::conditional_t<type == GGML_TYPE_F16, half2, nv_bfloat162>>;
-    constexpr int sram_padding = ggml_cuda_mmq_get_sram_padding(type, J, fallback, prec_src1);
-    constexpr int sram_stride  = ggml_cuda_mmq_get_sram_stride(type, J, fallback, prec_src1);
+    constexpr int sram_padding = ggml_cuda_mmq_get_sram_padding(type, J, fallback, prec_src1, prec_acc);
+    constexpr int sram_stride  = ggml_cuda_mmq_get_sram_stride(type, J, fallback, prec_src1, prec_acc);
 
     const pack_t * xf = (const pack_t *) x;
     const pack_t * yf = (const pack_t *) y;
 
-    if constexpr (ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).use_mma()) {
+    if constexpr (ggml_cuda_mmq_get_config(type, J, fallback, prec_src1, prec_acc).use_mma()) {
         static_assert(sram_padding == 0 || sram_stride % 4 == 0, "MMA float MMQ requires 16-byte aligned padded rows");
-#if defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
-        constexpr data_layout input_layout = get_input_data_layout();
-        typedef tile<16,  8, pack_t, input_layout>        tile_A;
-        typedef tile<16,  8, pack_t, input_layout>        tile_B;
+        constexpr bool is_f32_acc = prec_acc == GGML_PREC_F32;
+#if defined(AMD_MFMA_AVAILABLE)
+        typedef tile<16,  8, pack_t, DATA_LAYOUT_I_MAJOR> tile_A;
+        typedef tile<16,  8, pack_t, DATA_LAYOUT_I_MAJOR> tile_B;
         typedef tile<16, 16, float,  DATA_LAYOUT_J_MAJOR> tile_C;
+#elif defined(AMD_WMMA_128B_AVAILABLE)
+        typedef tile<16,  8, pack_t, DATA_LAYOUT_I_MAJOR> tile_A;
+        typedef tile<16,  8, pack_t, DATA_LAYOUT_I_MAJOR> tile_B;
+        using tile_C = std::conditional_t<is_f32_acc,
+            tile<16, 16, float,  DATA_LAYOUT_J_MAJOR>,
+            tile<16,  8, pack_t, DATA_LAYOUT_J_MAJOR>>;
+#elif defined(AMD_WMMA_256B_AVAILABLE)
+        typedef tile<16,  8, pack_t, DATA_LAYOUT_I_MAJOR_MIRRORED> tile_A;
+        typedef tile<16,  8, pack_t, DATA_LAYOUT_I_MAJOR_MIRRORED> tile_B;
+        using tile_C = std::conditional_t<is_f32_acc,
+            tile<16, 16, float,  DATA_LAYOUT_J_MAJOR>,
+            tile<16, 16, pack_t, DATA_LAYOUT_J_MAJOR>>;
 #elif defined(VOLTA_MMA_AVAILABLE)
         typedef tile<16,  4, pack_t, DATA_LAYOUT_I_MAJOR_MIRRORED_B> tile_A;
         typedef tile<16,  4, pack_t, DATA_LAYOUT_I_MAJOR_MIRRORED>   tile_B;
-        typedef tile<16, 16, float,  DATA_LAYOUT_J_MAJOR>            tile_C;
+        using tile_C = std::conditional_t<is_f32_acc,
+            tile<16, 16, float,  DATA_LAYOUT_J_MAJOR>,
+            tile<16,  8, pack_t, DATA_LAYOUT_J_MAJOR>>;
 #else
         typedef tile<16, 8, pack_t> tile_A;
         typedef tile< 8, 8, pack_t> tile_B;
-        typedef tile<16, 8, float>  tile_C;
-#endif // defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
+        using tile_C = std::conditional_t<is_f32_acc,
+            tile<16, 8, float>,
+            tile<16, 4, pack_t>>;
+#endif // defined(AMD_MFMA_AVAILABLE)
 
-        constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, prec_src1);
-        constexpr int ntx           = rows_per_warp / tile_C::I; // Number of x minitiles per warp.
+        constexpr int tile_M        = tile_A::I;
+        constexpr int tile_N        = tile_B::I;
+        constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, prec_src1, prec_acc);
+        constexpr int ntx           = rows_per_warp / tile_M; // Number of x minitiles per warp.
 
         const int i0     = (threadIdx.y / ntx) * rows_per_warp;
-        const int j_warp = (threadIdx.y % ntx) * tile_C::J;
+        const int j_warp = (threadIdx.y % ntx) * tile_N;
 
         tile_A A[ntx][MMQ_TILE_NE_K / tile_A::J];
 
@@ -56,11 +74,11 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
             }
         }
 
-        static_assert(sizeof(tile_C) == tile_C::ne * sizeof(float), "tile_C must have no padding");
+        static_assert(sizeof(tile_C) == tile_C::ne * sizeof(acc_t), "tile_C must have no padding");
         tile_C * C = (tile_C *) sum;
 
 #pragma unroll
-        for (int j0 = 0; j0 < J; j0 += ntx*tile_C::J) {
+        for (int j0 = 0; j0 < J; j0 += ntx*tile_N) {
 #pragma unroll
             for (int k0 = 0; k0 < MMQ_TILE_NE_K; k0 += tile_B::J) {
                 tile_B B;
@@ -72,14 +90,27 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
 
 #pragma unroll
                 for (int n = 0; n < ntx; ++n) {
-                    mma(C[j0/tile_C::J + n], A[n][k0 / tile_A::J], B);
+#if defined(AMD_WMMA_256B_AVAILABLE)
+                    if constexpr (!is_f32_acc) {
+                        const int idx = j0/tile_N + n;
+                        if ((idx & 1) == 0) {
+                            mma<0>(C[idx/2], A[n][k0 / tile_A::J], B);
+                        } else {
+                            mma<1>(C[idx/2], A[n][k0 / tile_A::J], B);
+                        }
+                    } else {
+                        mma(C[j0/tile_N + n], A[n][k0 / tile_A::J], B);
+                    }
+#else
+                    mma(C[j0/tile_N + n], A[n][k0 / tile_A::J], B);
+#endif // defined(AMD_WMMA_256B_AVAILABLE)
                 }
             }
         }
     } else {
         constexpr int warp_size = ggml_cuda_get_physical_warp_size();
-        constexpr int nwarps    = ggml_cuda_mmq_get_nthreads(type, J, fallback, prec_src1) / warp_size;
-        constexpr int I         = ggml_cuda_mmq_get_I(type, J, fallback, prec_src1);
+        constexpr int nwarps    = ggml_cuda_mmq_get_nthreads(type, J, fallback, prec_src1, prec_acc) / warp_size;
+        constexpr int I         = ggml_cuda_mmq_get_I(type, J, fallback, prec_src1, prec_acc);
         constexpr int cpy_bytes = sram_padding % 4 == 0 ? 16 : 4;
         constexpr int cpy_ne    = cpy_bytes / sizeof(pack_t);
 
@@ -110,7 +141,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
 
 #pragma unroll
                 for (int i0 = 0; i0 < I; i0 += warp_size) {
-                    float * acc = &sum[(j0 / nwarps) * (I / warp_size) + i0 / warp_size];
+                    acc_t * acc = &sum[(j0 / nwarps) * (I / warp_size) + i0 / warp_size];
 #pragma unroll
                     for (int l = 0; l < cpy_ne; ++l) {
                         ggml_cuda_mad(*acc, x_val[i0 / warp_size][l], y_val[l]);

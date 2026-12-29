@@ -292,12 +292,16 @@ namespace ggml_cuda_mma {
         half2 x[ne] = {{0.0f, 0.0f}};
 
         static constexpr __device__ bool supported() {
+            if (I == 16 && J ==  8) return true;
             if (I == 32 && J ==  4) return true;
             return false;
         }
 
         static __device__ __forceinline__ int get_i(const int l) {
-            if constexpr (I == 32 && J == 4) {
+            GGML_UNUSED(l);
+            if constexpr (I == 16 && J == 8) {
+                return (threadIdx.x & 8) + ((threadIdx.x / 16) * 4) + (threadIdx.x % 4);
+            } else if constexpr (I == 32 && J == 4) {
 #ifdef GGML_CUDA_MMA_NO_VOLTA_PERM
                 return (((threadIdx.x % 16) / 4) * 8) + ((threadIdx.x / 16) * 4) + (threadIdx.x % 4);
 #else
@@ -310,7 +314,9 @@ namespace ggml_cuda_mma {
         }
 
         static __device__ __forceinline__ int get_j(const int l) {
-            if constexpr (I == 32 && J == 4) {
+            if constexpr (I == 16 && J == 8) {
+                return (threadIdx.x & 4) + l;
+            } else if constexpr (I == 32 && J == 4) {
                 return l;
             } else {
                 NO_DEVICE_CODE;
@@ -1260,8 +1266,9 @@ namespace ggml_cuda_mma {
 #endif // TURING_MMA_AVAILABLE
     }
 
+    template <data_layout dl_d = DATA_LAYOUT_I_MAJOR>
     static __device__ __forceinline__ void mma(
-            tile<16, 8, half2> & D, const tile<16, 8, half2> & A, const tile<16, 8, half2> & B) {
+            tile<16, 8, half2, dl_d> & D, const tile<16, 8, half2> & A, const tile<16, 8, half2> & B) {
 #ifdef TURING_MMA_AVAILABLE
         const int * Axi = (const int *) A.x;
         const int * Bxi = (const int *) B.x;
@@ -1331,6 +1338,21 @@ namespace ggml_cuda_mma {
         GGML_UNUSED_VARS(D, A, B);
         NO_DEVICE_CODE;
 #endif // TURING_MMA_AVAILABLE
+    }
+
+    template <data_layout dl_d = DATA_LAYOUT_I_MAJOR>
+    static __device__ __forceinline__ void mma(
+            tile<16, 8, nv_bfloat162, dl_d> & D, const tile<16, 8, nv_bfloat162> & A, const tile<16, 8, nv_bfloat162> & B) {
+#if defined(AMD_WMMA_128B_AVAILABLE)
+        using bf16x8_t = __attribute__((ext_vector_type(8))) short;
+        bf16x8_t& acc_frag = reinterpret_cast<bf16x8_t&>(D.x[0]);
+        const bf16x8_t& a_frag = reinterpret_cast<const bf16x8_t&>(A.x[0]);
+        const bf16x8_t& b_frag = reinterpret_cast<const bf16x8_t&>(B.x[0]);
+        acc_frag = __builtin_amdgcn_wmma_bf16_16x16x16_bf16_w32_gfx12(a_frag, b_frag, acc_frag);
+#else
+        GGML_UNUSED_VARS(D, A, B);
+        NO_DEVICE_CODE;
+#endif // defined(AMD_WMMA_128B_AVAILABLE)
     }
 
     static __device__ __forceinline__ void mma(
@@ -1678,6 +1700,33 @@ namespace ggml_cuda_mma {
     }
 
     static __device__ __forceinline__ void mma(
+            tile<16, 8, half2, DATA_LAYOUT_I_MAJOR> & D, const tile<16, 4, half2, DATA_LAYOUT_I_MAJOR_MIRRORED> & A,
+            const tile<16, 4, half2, DATA_LAYOUT_I_MAJOR_MIRRORED_B> & B) {
+#if defined(VOLTA_MMA_AVAILABLE)
+        const int * Axi = (const int *) A.x;
+        const int * Bxi = (const int *) B.x;
+        int       * Dxi = (int       *) D.x;
+        asm("mma.sync.aligned.m8n8k4.row.col.f16.f16.f16.f16 "
+            "{%0, %1, %2, %3}, {%4, %5}, {%6, %7}, {%0, %1, %2, %3};"
+            : "+r"(Dxi[0]), "+r"(Dxi[1]), "+r"(Dxi[2]), "+r"(Dxi[3])
+            : "r"(Axi[0]), "r"(Axi[1]), "r"(Bxi[0]), "r"(Bxi[1]));
+        asm("mma.sync.aligned.m8n8k4.row.col.f16.f16.f16.f16 "
+            "{%0, %1, %2, %3}, {%4, %5}, {%6, %7}, {%0, %1, %2, %3};"
+            : "+r"(Dxi[0]), "+r"(Dxi[1]), "+r"(Dxi[2]), "+r"(Dxi[3])
+            : "r"(Axi[2]), "r"(Axi[3]), "r"(Bxi[2]), "r"(Bxi[3]));
+#else
+        GGML_UNUSED_VARS(D, A, B);
+        NO_DEVICE_CODE;
+#endif // defined(VOLTA_MMA_AVAILABLE)
+    }
+
+    static __device__ __forceinline__ void mma(
+            tile<16, 8, half2, DATA_LAYOUT_J_MAJOR> & D, const tile<16, 4, half2, DATA_LAYOUT_I_MAJOR_MIRRORED_B> & A,
+            const tile<16, 4, half2, DATA_LAYOUT_I_MAJOR_MIRRORED> & B) {
+        mma(reinterpret_cast<tile<16, 8, half2, DATA_LAYOUT_I_MAJOR> &>(D), B, A);
+    }
+
+    static __device__ __forceinline__ void mma(
             tile<32, 8, float> & D, const tile<32, 4, half2> & A, const tile<8, 4, half2, DATA_LAYOUT_I_MAJOR_MIRRORED> & B) {
 #if defined(VOLTA_MMA_AVAILABLE)
         const int * Axi = (const int *) A.x;
@@ -1731,6 +1780,38 @@ namespace ggml_cuda_mma {
         GGML_UNUSED_VARS(D, A, B);
         NO_DEVICE_CODE;
 #endif // TURING_MMA_AVAILABLE
+    }
+
+    template <int opsel, data_layout dl_d>
+    static __device__ __forceinline__ void mma(
+            tile<16, 16, half2, dl_d> & D, const tile<16, 8, half2, DATA_LAYOUT_I_MAJOR_MIRRORED> & A,
+            const tile<16, 8, half2, DATA_LAYOUT_I_MAJOR_MIRRORED> & B) {
+#if defined(AMD_WMMA_256B_AVAILABLE)
+        using halfx16_t = __attribute__((ext_vector_type(16))) _Float16;
+        halfx16_t       & acc_frag = reinterpret_cast<halfx16_t       &>(D.x[0]);
+        const halfx16_t & a_frag   = reinterpret_cast<const halfx16_t &>(A.x[0]);
+        const halfx16_t & b_frag   = reinterpret_cast<const halfx16_t &>(B.x[0]);
+        acc_frag = __builtin_amdgcn_wmma_f16_16x16x16_f16_w32(a_frag, b_frag, acc_frag, opsel);
+#else
+        GGML_UNUSED_VARS(D, A, B);
+        NO_DEVICE_CODE;
+#endif // defined(AMD_WMMA_256B_AVAILABLE)
+    }
+
+    template <int opsel, data_layout dl_d>
+    static __device__ __forceinline__ void mma(
+            tile<16, 16, nv_bfloat162, dl_d> & D, const tile<16, 8, nv_bfloat162, DATA_LAYOUT_I_MAJOR_MIRRORED> & A,
+            const tile<16, 8, nv_bfloat162, DATA_LAYOUT_I_MAJOR_MIRRORED> & B) {
+#if defined(AMD_WMMA_256B_AVAILABLE)
+        using bf16x16_t = __attribute__((ext_vector_type(16))) short;
+        bf16x16_t       & acc_frag = reinterpret_cast<bf16x16_t       &>(D.x[0]);
+        const bf16x16_t & a_frag   = reinterpret_cast<const bf16x16_t &>(A.x[0]);
+        const bf16x16_t & b_frag   = reinterpret_cast<const bf16x16_t &>(B.x[0]);
+        acc_frag = __builtin_amdgcn_wmma_bf16_16x16x16_bf16_w32(a_frag, b_frag, acc_frag, opsel);
+#else
+        GGML_UNUSED_VARS(D, A, B);
+        NO_DEVICE_CODE;
+#endif // defined(AMD_WMMA_256B_AVAILABLE)
     }
 
     template <data_layout dl_d, data_layout dl_ab>
