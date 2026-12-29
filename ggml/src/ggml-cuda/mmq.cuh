@@ -398,7 +398,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
             int * tile_y_cur = tile_y + stage * stage_ints;
             int * tile_x_cur = tile_x + stage * stage_ints;
 
-            ggml_cuda_mmq_load_tiles_f32<type, J, fallback, prec_src1, true>(x, tile_x_cur, offset_x + kb0, tile_x_i_max, stride_row_x);
+            ggml_cuda_mmq_load_tiles_f<type, J, fallback, prec_src1, true>(x, tile_x_cur, offset_x + kb0, tile_x_i_max, stride_row_x);
 
             const unsigned int tile_y_32 = ggml_cuda_cvta_generic_to_shared(tile_y_cur);
             const int * by0 = y + kb0 * MMQ_TILE_NE_K;
@@ -441,7 +441,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
         }
     } else {
         for (int kb0 = kb0_start; kb0 < kb0_stop; kb0 += blocks_per_iter) {
-            ggml_cuda_mmq_load_tiles_f32<type, J, fallback, prec_src1, false>(x, tile_x, offset_x + kb0, tile_x_i_max, stride_row_x);
+            ggml_cuda_mmq_load_tiles_f<type, J, fallback, prec_src1, false>(x, tile_x, offset_x + kb0, tile_x_i_max, stride_row_x);
             {
                 const int * by0 = y + kb0 * MMQ_TILE_NE_K;
 #pragma unroll

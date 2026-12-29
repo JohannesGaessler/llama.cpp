@@ -9,7 +9,7 @@
 #include "quantize-unpack.cuh"
 
 template <ggml_type type, int J, bool fallback, ggml_prec prec_src1, bool use_cp_async>
-static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_f32(
+static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_f(
         const char * __restrict__ x, int * __restrict__ x_tile,
         const int kbx0, const int i_max, const int stride) {
     using block_t = std::conditional_t<type == GGML_TYPE_F32, block_f32_mmq,
