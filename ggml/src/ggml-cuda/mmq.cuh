@@ -149,34 +149,30 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back_mma(
 
 #if defined(AMD_WMMA_128B_AVAILABLE) || defined(VOLTA_MMA_AVAILABLE)
         typedef tile<16,  8, acc_t, DATA_LAYOUT_J_MAJOR> tile_C;
-        constexpr int tile_M = 16;
-        constexpr int tile_N = 16;
 #else
         typedef tile<16,  4, acc_t> tile_C;
-        constexpr int tile_M = 16;
-        constexpr int tile_N =  8;
 #endif // defined(AMD_WMMA_128B_AVAILABLE) || defined(VOLTA_MMA_AVAILABLE)
 
         constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, prec_src1);
-        static_assert(rows_per_warp >= tile_M && rows_per_warp % tile_M == 0, "bad rows_per_warp");
-        constexpr int ntx = rows_per_warp / tile_M;
+        static_assert(rows_per_warp >= tile_C::I && rows_per_warp % tile_C::I == 0, "bad rows_per_warp");
+        constexpr int ntx = rows_per_warp / tile_C::I;
 
         const int i0 = (threadIdx.y / ntx) * rows_per_warp;
         const tile_C * C = (const tile_C *) sum;
 
 #pragma unroll
-        for (int j0 = 0; j0 < J; j0 += ntx*tile_N) {
+        for (int j0 = 0; j0 < J; j0 += ntx*(2*tile_C::J)) {
 #pragma unroll
             for (int n = 0; n < ntx; ++n) {
-                const int idx = j0/tile_N + n;
+                const int idx = j0/(2*tile_C::J) + n;
 #pragma unroll
                 for (int l = 0; l < tile_C::ne; ++l) {
 #if defined(AMD_WMMA_128B_AVAILABLE) || defined(VOLTA_MMA_AVAILABLE)
-                    const int j = j0 + (threadIdx.y % ntx)*tile_N + tile_C::get_j(l);
+                    const int j = j0 + (threadIdx.y % ntx)*(2*tile_C::J) + tile_C::get_j(l);
                     if (j >= j_sup) {
                         continue;
                     }
-                    const int i = i0 + n*tile_M + 2*tile_C::get_i(l);
+                    const int i = i0 + n*tile_C::I + 2*tile_C::get_i(l);
                     const float2 tmp = ggml_cuda_cast<float2>(C[idx].x[l]);
                     if (!fallback || i + 0 <= i_max) {
                         dst[ids_dst[j]*stride + i + 0] = ggml_cuda_cast<dst_t>(tmp.x);
@@ -185,11 +181,11 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back_mma(
                         dst[ids_dst[j]*stride + i + 1] = ggml_cuda_cast<dst_t>(tmp.y);
                     }
 #else
-                    const int i = i0 + n*tile_M + tile_C::get_i(l);
+                    const int i = i0 + n*tile_C::I + tile_C::get_i(l);
                     if (fallback && i > i_max) {
                         continue;
                     }
-                    const int j = j0 + (threadIdx.y % ntx)*tile_N + 2*tile_C::get_j(l);
+                    const int j = j0 + (threadIdx.y % ntx)*(2*tile_C::J) + 2*tile_C::get_j(l);
                     const float2 tmp = ggml_cuda_cast<float2>(C[idx].x[l]);
                     if (j + 0 < j_sup) {
                         dst[ids_dst[j + 0]*stride + i] = ggml_cuda_cast<dst_t>(tmp.x);

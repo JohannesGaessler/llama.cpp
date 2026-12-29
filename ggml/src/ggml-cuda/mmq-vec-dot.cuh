@@ -47,13 +47,11 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
             tile<16, 4, pack_t>>;
 #endif // defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_256B_AVAILABLE)
 
-        constexpr int tile_M        = tile_A::I;
-        constexpr int tile_N        = tile_B::I;
         constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, prec_src1);
-        constexpr int ntx           = rows_per_warp / tile_M; // Number of x minitiles per warp.
+        constexpr int ntx           = rows_per_warp / tile_A::I; // Number of x minitiles per warp.
 
         const int i0     = (threadIdx.y / ntx) * rows_per_warp;
-        const int j_warp = (threadIdx.y % ntx) * tile_N;
+        const int j_warp = (threadIdx.y % ntx) * tile_B::I;
 
         tile_A A[ntx][MMQ_TILE_NE_K / tile_A::J];
 
@@ -73,7 +71,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
         tile_C * C = (tile_C *) sum;
 
 #pragma unroll
-        for (int j0 = 0; j0 < J; j0 += ntx*tile_N) {
+        for (int j0 = 0; j0 < J; j0 += ntx*tile_B::I) {
 #pragma unroll
             for (int k0 = 0; k0 < MMQ_TILE_NE_K; k0 += tile_B::J) {
                 tile_B B;
@@ -85,7 +83,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
 
 #pragma unroll
                 for (int n = 0; n < ntx; ++n) {
-                    mma(C[j0/tile_N + n], A[n][k0 / tile_A::J], B);
+                    mma(C[j0/tile_B::I + n], A[n][k0 / tile_A::J], B);
                 }
             }
         }
