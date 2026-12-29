@@ -615,11 +615,9 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
     constexpr ggml_cuda_mmq_vec_dot_t vec_dot         = ggml_cuda_mmq_get_vec_dot<type, J, fallback, prec_src1>();
     constexpr int                     blocks_per_iter = ggml_cuda_mmq_get_K_vram(type, J, fallback, prec_src1) / ggml_cuda_mmq_qk<type>();
 
-#ifdef CP_ASYNC_AVAILABLE
-    constexpr bool use_cp_async = sram_padding % 4 == 0;
-#else
-    constexpr bool use_cp_async = false;
-#endif // CP_ASYNC_AVAILABLE
+    constexpr int                     nstages         = ggml_cuda_mmq_get_nstages(type, J, fallback, prec_src1);
+    static_assert(nstages == 0 || nstages == 2, "float MMQ only supports nstages == 0 or 2");
+    constexpr bool                    use_cp_async    = nstages == 2;
 
     extern __shared__ int data_mul_mat_q[];
     constexpr int tile_y_ints = J * sram_stride;
