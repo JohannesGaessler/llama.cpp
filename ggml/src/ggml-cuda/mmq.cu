@@ -1,86 +1,14 @@
 #include "common-arch.cuh"
 #include "common-context.cuh"
 #include "convert.cuh"
+#include "cpy.cuh"
+#include "getrows.cuh"
 #include "mmq-config.cuh"
 #include "quantize.cuh"
 #include "mmid.cuh"
 
 #include <climits>
 #include <cstdint>
-
-template <typename src_t, typename dst_t>
-static __global__ void copy_mmq_float(
-        const src_t * __restrict__ src, const int32_t * __restrict__ ids_src1, dst_t * __restrict__ dst,
-        const int64_t ne00, const int64_t s01, const int64_t s02, const int64_t s03,
-        const int64_t ne00_padded, const int64_t ne01, const int64_t ne02, const int64_t n_rows_valid) {
-    const int64_t row = blockIdx.x;
-    const int64_t k   = (int64_t) blockIdx.y * blockDim.x + threadIdx.x;
-    if (k >= ne00_padded) {
-        return;
-    }
-
-    float val = 0.0f;
-    if (row < n_rows_valid && k < ne00) {
-        if (ids_src1) {
-            const int64_t src_row = ids_src1[row];
-            val = ggml_cuda_cast<float>(src[src_row*s01 + k]);
-        } else {
-            const int64_t i01 = row % ne01;
-            const int64_t rem = row / ne01;
-            const int64_t i02 = rem % ne02;
-            const int64_t i03 = rem / ne02;
-            val = ggml_cuda_cast<float>(src[i03*s03 + i02*s02 + i01*s01 + k]);
-        }
-    }
-
-    dst[row*ne00_padded + k] = ggml_cuda_cast<dst_t>(val);
-}
-
-template <typename src_t>
-static void copy_mmq_float_cuda_typed(
-        const src_t * src, const int32_t * ids_src1, void * dst, const ggml_type type_dst,
-        const int64_t ne00, const int64_t s01, const int64_t s02, const int64_t s03,
-        const int64_t ne00_padded, const int64_t ne01, const int64_t ne02,
-        const int64_t n_rows_valid, const int64_t n_rows_total, cudaStream_t stream) {
-    constexpr int block_size = 256;
-    const dim3 block_dims(block_size, 1, 1);
-    const dim3 block_nums(n_rows_total, (ne00_padded + block_size - 1) / block_size, 1);
-    switch (type_dst) {
-        case GGML_TYPE_F32:
-            copy_mmq_float<<<block_nums, block_dims, 0, stream>>>(
-                src, ids_src1, (float *) dst, ne00, s01, s02, s03, ne00_padded, ne01, ne02, n_rows_valid);
-            break;
-        case GGML_TYPE_F16:
-            copy_mmq_float<<<block_nums, block_dims, 0, stream>>>(
-                src, ids_src1, (half *) dst, ne00, s01, s02, s03, ne00_padded, ne01, ne02, n_rows_valid);
-            break;
-        case GGML_TYPE_BF16:
-            copy_mmq_float<<<block_nums, block_dims, 0, stream>>>(
-                src, ids_src1, (nv_bfloat16 *) dst, ne00, s01, s02, s03, ne00_padded, ne01, ne02, n_rows_valid);
-            break;
-        default:
-            GGML_ABORT("fatal error");
-    }
-}
-
-static void copy_mmq_float_cuda(
-        const void * src, const ggml_type type_src, const int32_t * ids_src1, void * dst, const ggml_type type_dst,
-        const int64_t ne00, const int64_t s01, const int64_t s02, const int64_t s03,
-        const int64_t ne00_padded, const int64_t ne01, const int64_t ne02,
-        const int64_t n_rows_valid, const int64_t n_rows_total, cudaStream_t stream) {
-    switch (type_src) {
-        case GGML_TYPE_F32:
-            copy_mmq_float_cuda_typed(
-                (const float *) src, ids_src1, dst, type_dst, ne00, s01, s02, s03, ne00_padded, ne01, ne02, n_rows_valid, n_rows_total, stream);
-            break;
-        case GGML_TYPE_BF16:
-            copy_mmq_float_cuda_typed(
-                (const nv_bfloat16 *) src, ids_src1, dst, type_dst, ne00, s01, s02, s03, ne00_padded, ne01, ne02, n_rows_valid, n_rows_total, stream);
-            break;
-        default:
-            GGML_ABORT("fatal error");
-    }
-}
 
 static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream, const ggml_prec prec_src1) {
     switch (args.type_x) {
@@ -412,16 +340,49 @@ void ggml_cuda_mul_mat_q(
                 y_s12 = src1->nb[2] / sizeof(int);
                 y_s13 = src1->nb[3] / sizeof(int);
             } else {
-                const int64_t ne10_padded_f = GGML_PAD(ne10, k_vram);
-                const int64_t n_rows_valid  = ne13 * ne12 * ne11;
-                const int64_t n_rows_total  = n_rows_valid + J_best - 1;
-                src1_float_tmp.alloc(n_rows_total * ne10_padded_f * ts_src0);
-                copy_mmq_float_cuda(src1->data, src1->type, nullptr, src1_float_tmp.get(), src0->type,
-                    ne10, s11, s12, s13, ne10_padded_f, ne11, ne12, n_rows_valid, n_rows_total, stream);
+                const int64_t n_rows_total = ne13 * ne12 * ne11 + J_best - 1;
+                src1_float_tmp.alloc(n_rows_total * ne10 * ts_src0);
+                if (src1->type == src0->type) {
+                    ggml_tensor src1_tmp = *src1;
+                    src1_tmp.data  = src1_float_tmp.get();
+                    src1_tmp.nb[0] = ts_src0;
+                    for (int i = 1; i < GGML_MAX_DIMS; ++i) {
+                        src1_tmp.nb[i] = src1_tmp.nb[i - 1] * src1_tmp.ne[i - 1];
+                    }
+                    ggml_cuda_cpy(ctx, src1, &src1_tmp);
+                } else if (ggml_is_contiguous(src1)) {
+                    switch (src0->type) {
+                        case GGML_TYPE_F32:
+                            ggml_get_to_fp32_cuda(src1->type)(src1->data, (float *) src1_float_tmp.get(), ggml_nelements(src1), stream);
+                            break;
+                        case GGML_TYPE_F16:
+                            ggml_get_to_fp16_cuda(src1->type)(src1->data, (half *) src1_float_tmp.get(), ggml_nelements(src1), stream);
+                            break;
+                        case GGML_TYPE_BF16:
+                            ggml_get_to_bf16_cuda(src1->type)(src1->data, (nv_bfloat16 *) src1_float_tmp.get(), ggml_nelements(src1), stream);
+                            break;
+                        default:
+                            GGML_ABORT("fatal error");
+                    }
+                } else {
+                    switch (src0->type) {
+                        case GGML_TYPE_F32:
+                            ggml_get_to_fp32_nc_cuda(src1->type)(src1->data, (float *) src1_float_tmp.get(), ne10, ne11, ne12, ne13, s11, s12, s13, stream);
+                            break;
+                        case GGML_TYPE_F16:
+                            ggml_get_to_fp16_nc_cuda(src1->type)(src1->data, (half *) src1_float_tmp.get(), ne10, ne11, ne12, ne13, s11, s12, s13, stream);
+                            break;
+                        case GGML_TYPE_BF16:
+                            ggml_get_to_bf16_nc_cuda(src1->type)(src1->data, (nv_bfloat16 *) src1_float_tmp.get(), ne10, ne11, ne12, ne13, s11, s12, s13, stream);
+                            break;
+                        default:
+                            GGML_ABORT("fatal error");
+                    }
+                }
                 CUDA_CHECK(cudaGetLastError());
 
                 y_ptr = (const int *) src1_float_tmp.get();
-                y_s11 = (ne10_padded_f / k_vram) * MMQ_TILE_NE_K;
+                y_s11 = (ne10 / k_vram) * MMQ_TILE_NE_K;
                 y_s12 = ne11 * y_s11;
                 y_s13 = ne12 * y_s12;
             }
@@ -512,10 +473,6 @@ void ggml_cuda_mul_mat_q(
     }
 
     if (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16 || src0->type == GGML_TYPE_BF16) {
-        const int64_t s11 = src1->nb[1] / ts_src1;
-        const int64_t s12 = src1->nb[2] / ts_src1;
-        const int64_t s13 = src1->nb[3] / ts_src1;
-
         constexpr size_t block_bytes = sizeof(block_f32_mmq);
         const int k_vram             = src0->type == GGML_TYPE_F32 ? MMQ_ITER_K_F32 : MMQ_ITER_K_F16;
         GGML_ASSERT(ne00 % k_vram == 0);
@@ -527,11 +484,10 @@ void ggml_cuda_mul_mat_q(
         const int64_t x_s02 = src0->nb[2] / block_bytes;
         const int64_t x_s03 = src0->nb[3] / block_bytes;
 
-        const int64_t ne10_padded_f = GGML_PAD(ne10, k_vram);
-        const int64_t n_rows_total  = ne_get_rows + J_best - 1;
-        ggml_cuda_pool_alloc<char> src1_float_tmp(ctx.pool(), n_rows_total * ne10_padded_f * ts_src0);
-        copy_mmq_float_cuda(src1->data, src1->type, ids_src1.get(), src1_float_tmp.get(), src0->type,
-            ne10, s11, s12, s13, ne10_padded_f, ne_get_rows, 1, ne_get_rows, n_rows_total, stream);
+        const int64_t n_rows_total = ne_get_rows + J_best - 1;
+        ggml_cuda_pool_alloc<char> src1_float_tmp(ctx.pool(), n_rows_total * ne10 * ts_src0);
+        get_rows_cuda(src1->data, src1->type, ids_src1.get(), src1_float_tmp.get(), src0->type,
+            ne10, src1->nb[1], 0, 0, ne_get_rows, 1, 1, sizeof(int32_t), 0, 0, ne10 * ts_src0, 0, 0, stream);
         CUDA_CHECK(cudaGetLastError());
         GGML_ASSERT(uintptr_t(src1_float_tmp.get()) % 16 == 0);
 
@@ -541,7 +497,7 @@ void ggml_cuda_mul_mat_q(
             ne00, ne01, ne_get_rows, x_s01, ne_get_rows, s1,
             ne02,    1, x_s02, 0, s2,
             ne03, ne13, x_s03, 0, s3,
-            ntj, J_best, fusion_device, (ne10_padded_f / k_vram) * MMQ_TILE_NE_K};
+            ntj, J_best, fusion_device, (ne10 / k_vram) * MMQ_TILE_NE_K};
 
         ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1);
         return;
