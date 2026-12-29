@@ -165,7 +165,7 @@ struct ggml_cuda_mmq_config {
         static_assert((I_)             %  32 == 0,                            "bad I");                                                            \
         static_assert((J_)             %   8 == 0 && (J_)             <= 128, "bad J");                                                            \
         static_assert((rows_per_warp_) ==  0 || (rows_per_warp_) == 16 || (rows_per_warp_) == 32 || (rows_per_warp_) == 64, "bad rows_per_warp");  \
-        static_assert((sram_padding_)  ==  0 || (sram_padding_)  ==  1 || (sram_padding_)  ==  4, "bad sram_padding");                             \
+        static_assert((sram_padding_)  ==  0 || (sram_padding_)  ==  1 || (sram_padding_)  ==  2 || (sram_padding_)  ==  4, "bad sram_padding");                             \
         static_assert((sram_padding_)  !=  0 || (sram_layout_) == GGML_CUDA_MMQ_SRAM_LAYOUT_BINARY, "swizzling only supported for binary layout"); \
         static_assert((type_) == GGML_TYPE_F32 ? (K_vram_) % MMQ_BLOCK_K_F32 == 0 : (((type_) == GGML_TYPE_F16 || (type_) == GGML_TYPE_BF16) ? (K_vram_) % MMQ_BLOCK_K_F16 == 0 : (K_vram_) % 256 == 0), "bad K_vram"); \
         return ggml_cuda_mmq_config((type_), (nthreads_), (occupancy_), (I_), (J_), (rows_per_warp_), (sram_layout_), (sram_padding_), (K_vram_), (stream_k_), (fallback_)); \

@@ -386,7 +386,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
 
     float sum[J*I / (nwarps*warp_size)] = {0.0f};
 
-    constexpr int cpy_bytes      = sram_padding % 4 == 0 ? 16 : 4;
+    constexpr int cpy_bytes      = sram_padding % 4 == 0 ? 16 : (sram_padding % 2 == 0 ? 8 : 4);
     constexpr int ints_per_cpy   = cpy_bytes / sizeof(int);
     constexpr int chunks_per_row = tile_ne_k / ints_per_cpy;
     constexpr int total_y_chunks = J * chunks_per_row;
@@ -397,13 +397,20 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
 
     auto load_tile_y = [&](const int kb0) {
         const int * by0 = y + kb0 * block_ints;
-        if constexpr (warp_size % chunks_per_row == 0) {
-            constexpr int rows_per_warp = warp_size / chunks_per_row;
-            constexpr int row_step      = nwarps * rows_per_warp;
-            constexpr int n_iters       = J / row_step;
-            const int k_y    = threadIdx.x % chunks_per_row;
-            const int j_warp = threadIdx.y * rows_per_warp + threadIdx.x / chunks_per_row;
-            if constexpr (J % row_step == 0 && n_iters <= 4 && cpy_bytes == 16) {
+        if constexpr (sram_padding % 2 == 0 && tile_ne_k % 4 == 0 && warp_size % (tile_ne_k / 4) == 0) {
+            constexpr int g_chunks_per_row = tile_ne_k / 4;
+            constexpr int occ              = ggml_cuda_mmq_get_occupancy(type, J, fallback, prec_src1);
+            constexpr int rows_per_warp    = warp_size / g_chunks_per_row;
+            constexpr int row_step         = nwarps * rows_per_warp;
+            constexpr int n_iters          = J / row_step;
+#if defined(RDNA3)
+            constexpr int max_batch        = 4;
+#else
+            constexpr int max_batch        = nthreads * occ <= 512 ? 8 : 4;
+#endif // defined(RDNA3)
+            if constexpr (J % row_step == 0 && n_iters <= max_batch) {
+                const int k_y    = threadIdx.x % g_chunks_per_row;
+                const int j_warp = threadIdx.y * rows_per_warp + threadIdx.x / g_chunks_per_row;
                 alignas(16) int buf[n_iters][4];
 #pragma unroll
                 for (int it = 0; it < n_iters; ++it) {
@@ -415,13 +422,22 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
                     const int      j      = it * row_step + j_warp;
                     const uint32_t offset = j * sram_stride + k_y * 4;
                     if constexpr (sram_padding == 0) {
-                        ggml_cuda_memcpy_1<16>(tile_y + ggml_cuda_mma::swizzle<sram_stride, int>(offset, j), buf[it]);
-                    } else {
+                        ggml_cuda_memcpy_1<16>(tile_y + ggml_cuda_mmq_swizzle<sram_stride, int>(offset, j), buf[it]);
+                    } else if constexpr (sram_padding % 4 == 0) {
                         ggml_cuda_memcpy_1<16>(tile_y + offset, buf[it]);
+                    } else {
+                        ggml_cuda_memcpy_1<8>(tile_y + offset,     buf[it]);
+                        ggml_cuda_memcpy_1<8>(tile_y + offset + 2, buf[it] + 2);
                     }
                 }
                 return;
             }
+        }
+        if constexpr (warp_size % chunks_per_row == 0) {
+            constexpr int rows_per_warp = warp_size / chunks_per_row;
+            constexpr int row_step      = nwarps * rows_per_warp;
+            const int k_y    = threadIdx.x % chunks_per_row;
+            const int j_warp = threadIdx.y * rows_per_warp + threadIdx.x / chunks_per_row;
 #pragma unroll
             for (int j0 = 0; j0 < J; j0 += row_step) {
                 const int j = j0 + j_warp;
@@ -433,7 +449,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
                 const uint32_t offset = j * sram_stride + k_y * ints_per_cpy;
                 const int    * y_src  = by0 + j*stride_col_y + k_y*ints_per_cpy;
                 if constexpr (sram_padding == 0) {
-                    ggml_cuda_memcpy_1<cpy_bytes>(tile_y + ggml_cuda_mma::swizzle<sram_stride, int>(offset, j), y_src);
+                    ggml_cuda_memcpy_1<cpy_bytes>(tile_y + ggml_cuda_mmq_swizzle<sram_stride, int>(offset, j), y_src);
                 } else {
                     ggml_cuda_memcpy_1<cpy_bytes>(tile_y + offset, y_src);
                 }
@@ -453,7 +469,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
             const uint32_t offset = j * sram_stride + k_y * ints_per_cpy;
             const int    * y_src  = by0 + j*stride_col_y + k_y*ints_per_cpy;
             if constexpr (sram_padding == 0) {
-                ggml_cuda_memcpy_1<cpy_bytes>(tile_y + ggml_cuda_mma::swizzle<sram_stride, int>(offset, j), y_src);
+                ggml_cuda_memcpy_1<cpy_bytes>(tile_y + ggml_cuda_mmq_swizzle<sram_stride, int>(offset, j), y_src);
             } else {
                 ggml_cuda_memcpy_1<cpy_bytes>(tile_y + offset, y_src);
             }

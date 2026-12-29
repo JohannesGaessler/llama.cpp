@@ -21,7 +21,11 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
     const pack_t * yf = (const pack_t *) y;
 
     if constexpr (ggml_cuda_mmq_get_config(type, J, fallback, GGML_PREC_UNDEFINED).use_mma()) {
+#if defined(AMD_MFMA_AVAILABLE)
+        static_assert(sram_padding == 0 || sram_stride % 2 == 0, "MFMA float MMQ requires 8-byte aligned padded rows");
+#else
         static_assert(sram_padding == 0 || sram_stride % 4 == 0, "MMA float MMQ requires 16-byte aligned padded rows");
+#endif // defined(AMD_MFMA_AVAILABLE)
 #if defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
         constexpr data_layout input_layout = get_input_data_layout();
         typedef tile<16,  8, pack_t, input_layout>        tile_A;
@@ -135,7 +139,13 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
             constexpr int j_step = nwarps_j * tile_C::J;
             auto load_A_one = [&](tile_A & A_dst, const int n, const int k0_a) {
                 if constexpr (sram_padding == 0) {
+#if defined(VOLTA_MMA_AVAILABLE)
+                    const int row = i0 + n*tile_A::I + A_dst.get_i(0);
+                    const uint32_t offset = row * sram_stride + k0_a;
+                    ggml_cuda_memcpy_1<4*sizeof(pack_t)>(A_dst.x, xf + ggml_cuda_mmq_swizzle<sram_stride, pack_t>(offset, row));
+#else
                     load_ldmatrix_swizzled<sram_stride>(A_dst, xf, (i0 + n*tile_A::I)*sram_stride + k0_a);
+#endif // defined(VOLTA_MMA_AVAILABLE)
                 } else {
                     load_ldmatrix(A_dst, xf + (i0 + n*tile_A::I)*sram_stride + k0_a, sram_stride);
                 }
@@ -148,7 +158,13 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
             };
             auto load_B = [&](tile_B & B_dst, const int j0_b, const int k0_b) {
                 if constexpr (sram_padding == 0) {
+#if defined(VOLTA_MMA_AVAILABLE)
+                    const int row = j0_b + j_warp + B_dst.get_i(0);
+                    const uint32_t offset = row * sram_stride + k0_b;
+                    ggml_cuda_memcpy_1<4*sizeof(pack_t)>(B_dst.x, yf + ggml_cuda_mmq_swizzle<sram_stride, pack_t>(offset, row));
+#else
                     load_ldmatrix_swizzled<sram_stride>(B_dst, yf, (j0_b + j_warp)*sram_stride + k0_b);
+#endif // defined(VOLTA_MMA_AVAILABLE)
                 } else {
                     load_ldmatrix(B_dst, yf + (j0_b + j_warp)*sram_stride + k0_b, sram_stride);
                 }
@@ -209,7 +225,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
 #endif // defined(V_DOT2_F32_F16_AVAILABLE) || defined(FAST_FP16_AVAILABLE)
         constexpr int cpy_bytes = sram_padding % 4 == 0
             ? ((preconvert_f2 && (I / tn_i) * (J / tn_j) >= 64 && occ >= 2) ? 8 : 16)
-            : 4;
+            : (sram_padding % 2 == 0 ? 8 : 4);
         constexpr int cpy_ne    = cpy_bytes / sizeof(pack_t);
         const int tid = threadIdx.y * warp_size + threadIdx.x;
         const int ti  = tid % tn_i;
@@ -235,7 +251,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
                     alignas(cpy_bytes) pack_t tmp[cpy_ne];
                     const uint32_t offset = i * sram_stride + k0;
                     if constexpr (sram_padding == 0) {
-                        ggml_cuda_memcpy_1<cpy_bytes>(tmp, xf + ggml_cuda_mma::swizzle<sram_stride, pack_t>(offset, i));
+                        ggml_cuda_memcpy_1<cpy_bytes>(tmp, xf + ggml_cuda_mmq_swizzle<sram_stride, pack_t>(offset, i));
                     } else {
                         ggml_cuda_memcpy_1<cpy_bytes>(tmp, xf + offset);
                     }
@@ -251,7 +267,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
                     alignas(cpy_bytes) pack_t tmp_y[cpy_ne];
                     const uint32_t offset = j * sram_stride + k0;
                     if constexpr (sram_padding == 0) {
-                        ggml_cuda_memcpy_1<cpy_bytes>(tmp_y, yf + ggml_cuda_mma::swizzle<sram_stride, pack_t>(offset, j));
+                        ggml_cuda_memcpy_1<cpy_bytes>(tmp_y, yf + ggml_cuda_mmq_swizzle<sram_stride, pack_t>(offset, j));
                     } else {
                         ggml_cuda_memcpy_1<cpy_bytes>(tmp_y, yf + offset);
                     }
@@ -277,7 +293,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
                     const int i = i0 + ti;
                     const uint32_t offset = i * sram_stride + k0;
                     if constexpr (sram_padding == 0) {
-                        ggml_cuda_memcpy_1<cpy_bytes>(x_val[i0 / tn_i], xf + ggml_cuda_mma::swizzle<sram_stride, pack_t>(offset, i));
+                        ggml_cuda_memcpy_1<cpy_bytes>(x_val[i0 / tn_i], xf + ggml_cuda_mmq_swizzle<sram_stride, pack_t>(offset, i));
                     } else {
                         ggml_cuda_memcpy_1<cpy_bytes>(x_val[i0 / tn_i], xf + offset);
                     }
@@ -289,7 +305,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
                     alignas(cpy_bytes) pack_t y_val[cpy_ne];
                     const uint32_t offset = j * sram_stride + k0;
                     if constexpr (sram_padding == 0) {
-                        ggml_cuda_memcpy_1<cpy_bytes>(y_val, yf + ggml_cuda_mma::swizzle<sram_stride, pack_t>(offset, j));
+                        ggml_cuda_memcpy_1<cpy_bytes>(y_val, yf + ggml_cuda_mmq_swizzle<sram_stride, pack_t>(offset, j));
                     } else {
                         ggml_cuda_memcpy_1<cpy_bytes>(y_val, yf + offset);
                     }

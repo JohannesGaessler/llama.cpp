@@ -152,7 +152,7 @@ static void copy_scatter_mmq_float_cuda_typed(
         const int64_t n_tokens, const int64_t n_rows_valid, const int64_t n_rows_total,
         const int n_expert_used, cudaStream_t stream) {
     GGML_ASSERT(ne00_padded % 4 == 0);
-    constexpr int block_size = 256;
+    constexpr int block_size = 128;
     const dim3 block_dims(block_size, 1, 1);
     const int64_t n_pad_rows = n_rows_total - n_rows_valid;
     const dim3 block_nums(n_tokens + n_pad_rows, (ne00_padded / 4 + block_size - 1) / block_size, 1);
