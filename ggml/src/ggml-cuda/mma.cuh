@@ -1782,38 +1782,6 @@ namespace ggml_cuda_mma {
 #endif // TURING_MMA_AVAILABLE
     }
 
-    template <int opsel, data_layout dl_d>
-    static __device__ __forceinline__ void mma(
-            tile<16, 16, half2, dl_d> & D, const tile<16, 8, half2, DATA_LAYOUT_I_MAJOR_MIRRORED> & A,
-            const tile<16, 8, half2, DATA_LAYOUT_I_MAJOR_MIRRORED> & B) {
-#if defined(AMD_WMMA_256B_AVAILABLE)
-        using halfx16_t = __attribute__((ext_vector_type(16))) _Float16;
-        halfx16_t       & acc_frag = reinterpret_cast<halfx16_t       &>(D.x[0]);
-        const halfx16_t & a_frag   = reinterpret_cast<const halfx16_t &>(A.x[0]);
-        const halfx16_t & b_frag   = reinterpret_cast<const halfx16_t &>(B.x[0]);
-        acc_frag = __builtin_amdgcn_wmma_f16_16x16x16_f16_w32(a_frag, b_frag, acc_frag, opsel);
-#else
-        GGML_UNUSED_VARS(D, A, B);
-        NO_DEVICE_CODE;
-#endif // defined(AMD_WMMA_256B_AVAILABLE)
-    }
-
-    template <int opsel, data_layout dl_d>
-    static __device__ __forceinline__ void mma(
-            tile<16, 16, nv_bfloat162, dl_d> & D, const tile<16, 8, nv_bfloat162, DATA_LAYOUT_I_MAJOR_MIRRORED> & A,
-            const tile<16, 8, nv_bfloat162, DATA_LAYOUT_I_MAJOR_MIRRORED> & B) {
-#if defined(AMD_WMMA_256B_AVAILABLE)
-        using bf16x16_t = __attribute__((ext_vector_type(16))) short;
-        bf16x16_t       & acc_frag = reinterpret_cast<bf16x16_t       &>(D.x[0]);
-        const bf16x16_t & a_frag   = reinterpret_cast<const bf16x16_t &>(A.x[0]);
-        const bf16x16_t & b_frag   = reinterpret_cast<const bf16x16_t &>(B.x[0]);
-        acc_frag = __builtin_amdgcn_wmma_bf16_16x16x16_bf16_w32(a_frag, b_frag, acc_frag, opsel);
-#else
-        GGML_UNUSED_VARS(D, A, B);
-        NO_DEVICE_CODE;
-#endif // defined(AMD_WMMA_256B_AVAILABLE)
-    }
-
     template <data_layout dl_d, data_layout dl_ab>
     static __device__ __forceinline__ void mma(
             tile<16, 16, int, dl_d> & D, const tile<16, 4, int, dl_ab> & A, const tile<16, 4, int, dl_ab> & B) {

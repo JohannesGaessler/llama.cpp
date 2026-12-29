@@ -177,15 +177,12 @@ ggml_prec ggml_cuda_mmq_get_prec_src1(const ggml_type type, const ggml_prec prec
 
 static ggml_prec ggml_cuda_mmq_get_prec_acc(const ggml_type type, const int cc) {
     if (type == GGML_TYPE_F16) {
-        if (amd_mfma_available(cc)) {
-            return GGML_PREC_F32;
-        }
-        if (amd_wmma_available(cc) || volta_mma_available(cc) || turing_mma_available(cc) || fast_fp16_available(cc)) {
+        if (GGML_CUDA_CC_IS_RDNA4(cc) || volta_mma_available(cc) || turing_mma_available(cc)) {
             return GGML_PREC_F16;
         }
     }
     if (type == GGML_TYPE_BF16) {
-        if (amd_wmma_available(cc)) {
+        if (GGML_CUDA_CC_IS_RDNA4(cc)) {
             return GGML_PREC_BF16;
         }
     }

@@ -22,9 +22,10 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
     if constexpr (ggml_cuda_mmq_get_config(type, J, fallback, prec_src1, prec_acc).use_mma()) {
         static_assert(sram_padding == 0 || sram_stride % 4 == 0, "MMA float MMQ requires 16-byte aligned padded rows");
         constexpr bool is_f32_acc = prec_acc == GGML_PREC_F32;
-#if defined(AMD_MFMA_AVAILABLE)
-        typedef tile<16,  8, pack_t, DATA_LAYOUT_I_MAJOR> tile_A;
-        typedef tile<16,  8, pack_t, DATA_LAYOUT_I_MAJOR> tile_B;
+#if defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_256B_AVAILABLE)
+        constexpr data_layout input_layout = get_input_data_layout();
+        typedef tile<16,  8, pack_t, input_layout>        tile_A;
+        typedef tile<16,  8, pack_t, input_layout>        tile_B;
         typedef tile<16, 16, float,  DATA_LAYOUT_J_MAJOR> tile_C;
 #elif defined(AMD_WMMA_128B_AVAILABLE)
         typedef tile<16,  8, pack_t, DATA_LAYOUT_I_MAJOR> tile_A;
@@ -32,12 +33,6 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
         using tile_C = std::conditional_t<is_f32_acc,
             tile<16, 16, float,  DATA_LAYOUT_J_MAJOR>,
             tile<16,  8, pack_t, DATA_LAYOUT_J_MAJOR>>;
-#elif defined(AMD_WMMA_256B_AVAILABLE)
-        typedef tile<16,  8, pack_t, DATA_LAYOUT_I_MAJOR_MIRRORED> tile_A;
-        typedef tile<16,  8, pack_t, DATA_LAYOUT_I_MAJOR_MIRRORED> tile_B;
-        using tile_C = std::conditional_t<is_f32_acc,
-            tile<16, 16, float,  DATA_LAYOUT_J_MAJOR>,
-            tile<16, 16, pack_t, DATA_LAYOUT_J_MAJOR>>;
 #elif defined(VOLTA_MMA_AVAILABLE)
         typedef tile<16,  4, pack_t, DATA_LAYOUT_I_MAJOR_MIRRORED_B> tile_A;
         typedef tile<16,  4, pack_t, DATA_LAYOUT_I_MAJOR_MIRRORED>   tile_B;
@@ -50,7 +45,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
         using tile_C = std::conditional_t<is_f32_acc,
             tile<16, 8, float>,
             tile<16, 4, pack_t>>;
-#endif // defined(AMD_MFMA_AVAILABLE)
+#endif // defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_256B_AVAILABLE)
 
         constexpr int tile_M        = tile_A::I;
         constexpr int tile_N        = tile_B::I;
@@ -90,24 +85,12 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
 
 #pragma unroll
                 for (int n = 0; n < ntx; ++n) {
-#if defined(AMD_WMMA_256B_AVAILABLE)
-                    if constexpr (!is_f32_acc) {
-                        const int idx = j0/tile_N + n;
-                        if ((idx & 1) == 0) {
-                            mma<0>(C[idx/2], A[n][k0 / tile_A::J], B);
-                        } else {
-                            mma<1>(C[idx/2], A[n][k0 / tile_A::J], B);
-                        }
-                    } else {
-                        mma(C[j0/tile_N + n], A[n][k0 / tile_A::J], B);
-                    }
-#else
                     mma(C[j0/tile_N + n], A[n][k0 / tile_A::J], B);
-#endif // defined(AMD_WMMA_256B_AVAILABLE)
                 }
             }
         }
     } else {
+        static_assert(std::is_same_v<acc_t, float>, "non-MMA float MMQ only supports FP32 accumulation");
         constexpr int warp_size = ggml_cuda_get_physical_warp_size();
         constexpr int nwarps    = ggml_cuda_mmq_get_nthreads(type, J, fallback, prec_src1, prec_acc) / warp_size;
         constexpr int I         = ggml_cuda_mmq_get_I(type, J, fallback, prec_src1, prec_acc);
@@ -141,7 +124,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
 
 #pragma unroll
                 for (int i0 = 0; i0 < I; i0 += warp_size) {
-                    acc_t * acc = &sum[(j0 / nwarps) * (I / warp_size) + i0 / warp_size];
+                    float * acc = &sum[(j0 / nwarps) * (I / warp_size) + i0 / warp_size];
 #pragma unroll
                     for (int l = 0; l < cpy_ne; ++l) {
                         ggml_cuda_mad(*acc, x_val[i0 / warp_size][l], y_val[l]);
@@ -155,10 +138,10 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
 template <ggml_type type, int J, bool fallback> static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q4_0_q8_1(
         const int * __restrict__ x, const int * __restrict__ y, float * __restrict__ sum, const int k00) {
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps    = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
-    constexpr int I         = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
+    constexpr int nwarps    = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
+    constexpr int I         = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
 
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
     constexpr int max_cpy     = ggml_cuda_get_max_cpy_bytes();
     constexpr int mcpy_int    = max_cpy / sizeof(int);
     const int   * x_qs = (const int   *) x;
@@ -214,10 +197,10 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 template <ggml_type type, int J, bool fallback> static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q4_1_q8_1(
         const int * __restrict__ x, const int * __restrict__ y, float * __restrict__ sum, const int k00) {
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps    = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
-    constexpr int I         = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
+    constexpr int nwarps    = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
+    constexpr int I         = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
 
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
     constexpr int max_cpy     = ggml_cuda_get_max_cpy_bytes();
     constexpr int mcpy_int    = max_cpy / sizeof(int);
     const int   * x_qs = (const int   *) x;
@@ -289,8 +272,8 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q8_0_q8_1(
     typedef tile<16,  8, int, input_layout>        tile_B;
     typedef tile<16, 16, int, DATA_LAYOUT_J_MAJOR> tile_C;
 
-    constexpr int sram_stride   = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
-    constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, GGML_PREC_Q8);
+    constexpr int sram_stride   = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
     constexpr int ntx           = rows_per_warp/tile_C::I; // Number of x minitiles per warp.
 
     y += (threadIdx.y % ntx) * (tile_C::J*MMQ_TILE_Y_K);
@@ -349,8 +332,8 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q8_0_q8_1(
     typedef tile< 8, 8, int> tile_B;
     typedef tile<16, 8, int> tile_C;
 
-    constexpr int sram_stride   = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
-    constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, GGML_PREC_Q8);
+    constexpr int sram_stride   = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
     constexpr int ntx           = rows_per_warp/tile_C::I; // Number of x minitiles per warp.
 
     y += (threadIdx.y % ntx) * (tile_C::J*MMQ_TILE_Y_K);
@@ -422,11 +405,11 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q8_0_q8_1(
     }
 #else
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps    = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
-    constexpr int I         = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
+    constexpr int nwarps    = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
+    constexpr int I         = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
 
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
-    constexpr int padding     = ggml_cuda_mmq_get_sram_padding(type, J, fallback, GGML_PREC_Q8);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int padding     = ggml_cuda_mmq_get_sram_padding(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
     const int   * x_qs = (const int   *) x;
     const float * x_df = (const float *) x_qs + 2*MMQ_TILE_NE_K + (padding == 1 ? 0 : (threadIdx.x / 8) % 4);
     const int   * y_qs = (const int   *) y + 4;
@@ -488,8 +471,8 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     typedef tile<16,  8, int, input_layout>        tile_B;
     typedef tile<16, 16, int, DATA_LAYOUT_J_MAJOR> tile_C;
 
-    constexpr int sram_stride   = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
-    constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, GGML_PREC_Q8);
+    constexpr int sram_stride   = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
     constexpr int ntx           = rows_per_warp/tile_C::I; // Number of x minitiles per warp.
 
     y += (threadIdx.y % ntx) * (tile_C::J*MMQ_TILE_Y_K);
@@ -538,8 +521,8 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     typedef tile< 8,  8, int> tile_B;
     typedef tile<16,  8, int> tile_C;
 
-    constexpr int sram_stride   = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
-    constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, GGML_PREC_Q8);
+    constexpr int sram_stride   = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
     constexpr int ntx           = rows_per_warp/tile_C::I; // Number of x minitiles per warp.
 
     y += (threadIdx.y % ntx) * (tile_C::J*MMQ_TILE_Y_K);
@@ -607,10 +590,10 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     }
 #else
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
-    constexpr int padding     = ggml_cuda_mmq_get_sram_padding(type, J, fallback, GGML_PREC_Q8);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int padding     = ggml_cuda_mmq_get_sram_padding(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
 
     const int   * x_qs = (const int   *) x;
     const half2 * x_dm = (const half2 *) x_qs + 2*MMQ_TILE_NE_K + (padding == 1 ? 0 : (threadIdx.x / 8) % 4);
@@ -681,8 +664,8 @@ template <ggml_type type, int J, bool fallback, ggml_prec prec_src1> static __de
     typedef tile<16,  4, int, input_layout>        tile_B;
     typedef tile<16, 16, int, DATA_LAYOUT_J_MAJOR> tile_C;
 
-    constexpr int sram_stride   = ggml_cuda_mmq_get_sram_stride(type, J, fallback, prec_src1);
-    constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, prec_src1);
+    constexpr int sram_stride   = ggml_cuda_mmq_get_sram_stride(type, J, fallback, prec_src1, GGML_PREC_F32);
+    constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, prec_src1, GGML_PREC_F32);
     constexpr int ntx           = rows_per_warp/tile_C::I; // Number of x minitiles per warp.
 
     y += (threadIdx.y % ntx) * (tile_C::J*MMQ_TILE_Y_K);
@@ -731,8 +714,8 @@ template <ggml_type type, int J, bool fallback, ggml_prec prec_src1> static __de
     typedef tile< 8, 4, int> tile_B;
     typedef tile<16, 8, int> tile_C;
 
-    constexpr int sram_stride   = ggml_cuda_mmq_get_sram_stride(type, J, fallback, prec_src1);
-    constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, prec_src1);
+    constexpr int sram_stride   = ggml_cuda_mmq_get_sram_stride(type, J, fallback, prec_src1, GGML_PREC_F32);
+    constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, prec_src1, GGML_PREC_F32);
     constexpr int ntx           = rows_per_warp/tile_C::I; // Number of x minitiles per warp.
 
     y += (threadIdx.y % ntx) * (tile_C::J*MMQ_TILE_Y_K);
@@ -802,10 +785,10 @@ template <ggml_type type, int J, bool fallback, ggml_prec prec_src1> static __de
     }
 #else
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
-    constexpr int padding     = ggml_cuda_mmq_get_sram_padding(type, J, fallback, GGML_PREC_Q8);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int padding     = ggml_cuda_mmq_get_sram_padding(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
 
     const int   * x_qs = (const int   *) x;
     const float * x_df = (const float *) x_qs + 2*MMQ_TILE_NE_K + (padding == 1 ? 0 : (threadIdx.x / 8) % 4);
@@ -863,8 +846,8 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     typedef tile<16,  4, int, input_layout>        tile_B;
     typedef tile<16, 16, int, DATA_LAYOUT_J_MAJOR> tile_C;
 
-    constexpr int sram_stride   = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
-    constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, GGML_PREC_Q8);
+    constexpr int sram_stride   = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
     constexpr int ntx           = rows_per_warp/tile_C::I; // Number of x minitiles per warp.
 
     y += (threadIdx.y % ntx) * (tile_C::J*MMQ_TILE_Y_K);
@@ -914,8 +897,8 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     typedef tile< 8, 4, int> tile_B;
     typedef tile<16, 8, int> tile_C;
 
-    constexpr int sram_stride   = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
-    constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, GGML_PREC_Q8);
+    constexpr int sram_stride   = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
     constexpr int ntx           = rows_per_warp/tile_C::I; // Number of x minitiles per warp.
 
     y += (threadIdx.y % ntx) * (tile_C::J*MMQ_TILE_Y_K);
@@ -1011,10 +994,10 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     }
 #else
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
-    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
-    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
-    constexpr int padding     = ggml_cuda_mmq_get_sram_padding(type, J, fallback, GGML_PREC_Q8);
+    constexpr int nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32) / warp_size;
+    constexpr int I           = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
+    constexpr int padding     = ggml_cuda_mmq_get_sram_padding(type, J, fallback, GGML_PREC_Q8, GGML_PREC_F32);
 
     const int   * x_qs = (const int   *) x;
     const float * x_df = (const float *) (x_qs + 2*MMQ_TILE_NE_K) + (padding == 1 ? 0 : (threadIdx.x / 8) % 4);
@@ -1087,8 +1070,8 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     typedef tile<8,  8, int>   tile_B;
     typedef tile<16, 8, float> tile_C;
 
-    constexpr int sram_stride   = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q4);
-    constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, GGML_PREC_Q4);
+    constexpr int sram_stride   = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q4, GGML_PREC_F32);
+    constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, GGML_PREC_Q4, GGML_PREC_F32);
     constexpr int ntx           = rows_per_warp / tile_C::I;
     constexpr int nfrags        = MMQ_TILE_NE_K / tile_A::J;
 

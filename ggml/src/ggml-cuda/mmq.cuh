@@ -20,9 +20,9 @@ typedef void (*ggml_cuda_mmq_vec_dot_t)(const int * __restrict__ x, const int * 
 #include "mmq-load-tiles.cuh"
 #include "mmq-vec-dot.cuh"
 
-template <ggml_type type, int J, bool fallback, ggml_prec prec_src1, ggml_prec prec_acc, ggml_type type_dst, typename acc_t>
+template <ggml_type type, int J, bool fallback, ggml_prec prec_src1, ggml_prec prec_acc, ggml_type type_dst>
 static __device__ __forceinline__ void ggml_cuda_mmq_write_back_dp4a(
-        const acc_t * __restrict__ sum, const int32_t * __restrict__ ids_dst, ggml_cuda_float_type_t<type_dst> * __restrict__ dst,
+        const float * __restrict__ sum, const int32_t * __restrict__ ids_dst, ggml_cuda_float_type_t<type_dst> * __restrict__ dst,
         const float * __restrict__ y_scale, const int stride, const int i_max, const int j_sup,
         const ggml_glu_op glu_op, const float glu_limit, const float * __restrict__ x_scale, const float * __restrict__ gate_scale) {
     GGML_UNUSED_VARS(glu_op, glu_limit, gate_scale);
@@ -54,13 +54,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back_dp4a(
                 continue;
             }
 
-            float value;
-            if constexpr (std::is_same_v<acc_t, float>) {
-                value = sum[(j0/nwarps) * (I/warp_size) + i0/warp_size];
-            } else {
-                const float2 tmp = ggml_cuda_cast<float2>(sum[(j0/nwarps) * (I/warp_size) + i0/warp_size]);
-                value = tmp.x + tmp.y;
-            }
+            float value = sum[(j0/nwarps) * (I/warp_size) + i0/warp_size];
             if constexpr (type == GGML_TYPE_NVFP4) {
                 if (y_scale_used) {
                     value *= y_scale[j];
@@ -154,11 +148,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back_mma(
         static_assert(!has_fusion, "low-precision MMA accumulation does not support fusion");
         GGML_UNUSED_VARS(y_scale, glu_op, glu_limit, x_scale, gate_scale);
 
-#if defined(AMD_WMMA_256B_AVAILABLE)
-        typedef tile<16, 16, acc_t, DATA_LAYOUT_J_MAJOR> tile_C;
-        constexpr int tile_M = 16;
-        constexpr int tile_N = 16;
-#elif defined(AMD_WMMA_128B_AVAILABLE) || defined(VOLTA_MMA_AVAILABLE)
+#if defined(AMD_WMMA_128B_AVAILABLE) || defined(VOLTA_MMA_AVAILABLE)
         typedef tile<16,  8, acc_t, DATA_LAYOUT_J_MAJOR> tile_C;
         constexpr int tile_M = 16;
         constexpr int tile_N = 16;
@@ -166,7 +156,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back_mma(
         typedef tile<16,  4, acc_t> tile_C;
         constexpr int tile_M = 16;
         constexpr int tile_N =  8;
-#endif // defined(AMD_WMMA_256B_AVAILABLE)
+#endif // defined(AMD_WMMA_128B_AVAILABLE) || defined(VOLTA_MMA_AVAILABLE)
 
         constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, prec_src1, prec_acc);
         static_assert(rows_per_warp >= tile_M && rows_per_warp % tile_M == 0, "bad rows_per_warp");
@@ -182,19 +172,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back_mma(
                 const int idx = j0/tile_N + n;
 #pragma unroll
                 for (int l = 0; l < tile_C::ne; ++l) {
-#if defined(AMD_WMMA_256B_AVAILABLE)
-                    const int j = j0 + (threadIdx.y % ntx)*tile_N + tile_C::get_j(l);
-                    if (j >= j_sup) {
-                        continue;
-                    }
-                    const int i = i0 + n*tile_M + tile_C::get_i(l);
-                    if (fallback && i > i_max) {
-                        continue;
-                    }
-                    const float2 tmp = ggml_cuda_cast<float2>(C[idx/2].x[l]);
-                    const float value = (idx & 1) == 0 ? tmp.x : tmp.y;
-                    dst[ids_dst[j]*stride + i] = ggml_cuda_cast<dst_t>(value);
-#elif defined(AMD_WMMA_128B_AVAILABLE) || defined(VOLTA_MMA_AVAILABLE)
+#if defined(AMD_WMMA_128B_AVAILABLE) || defined(VOLTA_MMA_AVAILABLE)
                     const int j = j0 + (threadIdx.y % ntx)*tile_N + tile_C::get_j(l);
                     if (j >= j_sup) {
                         continue;
@@ -220,7 +198,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back_mma(
                     if (j + 1 < j_sup) {
                         dst[ids_dst[j + 1]*stride + i] = ggml_cuda_cast<dst_t>(tmp.y);
                     }
-#endif // defined(AMD_WMMA_256B_AVAILABLE)
+#endif // defined(AMD_WMMA_128B_AVAILABLE) || defined(VOLTA_MMA_AVAILABLE)
                 }
             }
         }
@@ -256,13 +234,13 @@ static constexpr __device__ ggml_cuda_mmq_load_tiles_t ggml_cuda_mmq_get_load_ti
         case GGML_TYPE_IQ4_XS:  return ggml_cuda_mmq_load_tiles_iq4_xs<type, J, fallback, has_fusion>;
         case GGML_TYPE_IQ4_NL:  return ggml_cuda_mmq_load_tiles_iq4_nl<type, J, fallback>;
         case GGML_TYPE_MXFP4:
-            if constexpr (ggml_cuda_mmq_get_sram_layout(type, J, fallback, prec_src1) == GGML_CUDA_MMQ_SRAM_LAYOUT_FP4) {
+            if constexpr (ggml_cuda_mmq_get_sram_layout(type, J, fallback, prec_src1, GGML_PREC_F32) == GGML_CUDA_MMQ_SRAM_LAYOUT_FP4) {
                 return ggml_cuda_mmq_load_tiles_mxfp4_fp4<type, J, fallback>;
             } else {
                 return ggml_cuda_mmq_load_tiles_mxfp4<type, J, fallback>;
             }
         case GGML_TYPE_NVFP4:
-            if constexpr (ggml_cuda_mmq_get_sram_layout(type, J, fallback, prec_src1) == GGML_CUDA_MMQ_SRAM_LAYOUT_FP4) {
+            if constexpr (ggml_cuda_mmq_get_sram_layout(type, J, fallback, prec_src1, GGML_PREC_F32) == GGML_CUDA_MMQ_SRAM_LAYOUT_FP4) {
                 return ggml_cuda_mmq_load_tiles_nvfp4_nvfp4<type, J, fallback, has_fusion>;
             } else {
                 return ggml_cuda_mmq_load_tiles_nvfp4<type, J, fallback, prec_src1, has_fusion>;
@@ -274,7 +252,7 @@ static constexpr __device__ ggml_cuda_mmq_load_tiles_t ggml_cuda_mmq_get_load_ti
 
 template <ggml_type type, int J, bool fallback, ggml_prec prec_src1>
 static constexpr __device__ ggml_cuda_mmq_vec_dot_t ggml_cuda_mmq_get_vec_dot() {
-    constexpr ggml_cuda_mmq_sram_layout sram_layout = ggml_cuda_mmq_get_sram_layout(type, J, fallback, prec_src1);
+    constexpr ggml_cuda_mmq_sram_layout sram_layout = ggml_cuda_mmq_get_sram_layout(type, J, fallback, prec_src1, GGML_PREC_F32);
     if constexpr (sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_0) {
         return ggml_cuda_mmq_vec_dot_q4_0_q8_1<type, J, fallback>;
     } else if constexpr (sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_1) {
@@ -304,6 +282,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back(
         ggml_cuda_mmq_write_back_mma<type, J, fallback, prec_src1, prec_acc, has_fusion, type_dst>(
             sum, ids_dst, dst, y_scale, stride, i_max, j_sup, glu_op, glu_limit, x_scale, gate_scale);
     } else {
+        static_assert(std::is_same_v<acc_t, float>, "non-MMA MMQ only supports FP32 accumulation");
         ggml_cuda_mmq_write_back_dp4a<type, J, fallback, prec_src1, prec_acc, type_dst>(
             sum, ids_dst, dst, y_scale, stride, i_max, j_sup, glu_op, glu_limit, x_scale, gate_scale);
     }
@@ -371,10 +350,10 @@ static __global__ void mul_mat_q_kq_pipe_moe(
     constexpr int STAGE_W  = ggml_cuda_mmq_kq_pipe_stage_nbytes(type, J)/4;
     constexpr int TILE_X_W = ggml_cuda_mmq_kq_pipe_tile_x_nbytes(config)/4;
     static_assert(config.type == type && I == GGML_CUDA_MMQ_KQ_PIPE_I && NST >= 2, "bad pipelined config");
-    static_assert(ggml_cuda_mmq_get_nthreads(type, J, false, GGML_PREC_Q8) == config.nthreads && config.nthreads == 256 &&
-        ggml_cuda_mmq_get_I(type, J, false, GGML_PREC_Q8) == I &&
-        ggml_cuda_mmq_get_sram_layout(type, J, false, GGML_PREC_Q8) == config.sram_layout &&
-        ggml_cuda_mmq_get_sram_stride(type, J, false, GGML_PREC_Q8)*I == TILE_X_W,
+    static_assert(ggml_cuda_mmq_get_nthreads(type, J, false, GGML_PREC_Q8, GGML_PREC_F32) == config.nthreads && config.nthreads == 256 &&
+        ggml_cuda_mmq_get_I(type, J, false, GGML_PREC_Q8, GGML_PREC_F32) == I &&
+        ggml_cuda_mmq_get_sram_layout(type, J, false, GGML_PREC_Q8, GGML_PREC_F32) == config.sram_layout &&
+        ggml_cuda_mmq_get_sram_stride(type, J, false, GGML_PREC_Q8, GGML_PREC_F32)*I == TILE_X_W,
         "the pipe uses load_tiles and vec_dot of the regular config");
     static_assert(ROW_B % CP_B == 0 && (I*ROW_B) % 16 == 0, "bad stage layout");
 
@@ -589,9 +568,9 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
     GGML_UNUSED(stride_col_y);
 
     constexpr int              warp_size  = ggml_cuda_get_physical_warp_size();
-    constexpr int              nwarps     = ggml_cuda_mmq_get_nthreads(type, J, fallback, prec_src1) / warp_size;
+    constexpr int              nwarps     = ggml_cuda_mmq_get_nthreads(type, J, fallback, prec_src1, prec_acc) / warp_size;
     constexpr int              qk         = ggml_cuda_type_traits<type>::qk;
-    constexpr int              I          = ggml_cuda_mmq_get_I(type, J, fallback, prec_src1);
+    constexpr int              I          = ggml_cuda_mmq_get_I(type, J, fallback, prec_src1, prec_acc);
     constexpr ggml_cuda_mmq_load_tiles_t load_tiles = ggml_cuda_mmq_get_load_tiles<type, J, fallback, prec_src1, has_fusion>();
     constexpr ggml_cuda_mmq_vec_dot_t    vec_dot    = ggml_cuda_mmq_get_vec_dot<type, J, fallback, prec_src1>();
 
@@ -608,7 +587,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
     constexpr int ne_block = QK8_1_MMQ;
 #endif  // defined(BLACKWELL_MMA_AVAILABLE)
 
-    constexpr int ITER_K          = ggml_cuda_mmq_get_K_vram(type, J, fallback, prec_src1);
+    constexpr int ITER_K          = ggml_cuda_mmq_get_K_vram(type, J, fallback, prec_src1, prec_acc);
     constexpr int blocks_per_iter = ITER_K / qk;
 
     float sum[J*I / (nwarps*warp_size)] = {0.0f};
@@ -692,7 +671,6 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
     constexpr int  sram_padding    = ggml_cuda_mmq_get_sram_padding(type, J, fallback, prec_src1, prec_acc);
     constexpr int  sram_stride     = ggml_cuda_mmq_get_sram_stride(type, J, fallback, prec_src1, prec_acc);
     constexpr int  blocks_per_iter = ggml_cuda_mmq_get_K_vram(type, J, fallback, prec_src1, prec_acc) / ggml_cuda_mmq_qk<type>();
-    constexpr bool use_mma         = ggml_cuda_mmq_get_config(type, J, fallback, prec_src1, prec_acc).use_mma();
 
     constexpr int  nstages         = ggml_cuda_mmq_get_nstages(type, J, fallback, prec_src1, prec_acc);
     static_assert(nstages == 0 || nstages == 2, "float MMQ only supports nstages == 0 or 2");
@@ -708,11 +686,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
     using acc_t = std::conditional_t<prec_acc == GGML_PREC_F32, float,
                   std::conditional_t<prec_acc == GGML_PREC_F16, half2, nv_bfloat162>>;
     constexpr int sum_n_f32 = J*I / (nwarps*warp_size);
-#if defined(AMD_WMMA_256B_AVAILABLE)
-    constexpr int sum_n = (prec_acc == GGML_PREC_F32 || !use_mma) ? sum_n_f32 : (((sum_n_f32/8) + 1) / 2) * 8;
-#else
-    constexpr int sum_n = (prec_acc == GGML_PREC_F32 || !use_mma) ? sum_n_f32 : sum_n_f32 / 2;
-#endif // defined(AMD_WMMA_256B_AVAILABLE)
+    constexpr int sum_n     = prec_acc == GGML_PREC_F32 ? sum_n_f32 : sum_n_f32 / 2;
 
     acc_t sum[sum_n];
 #pragma unroll
