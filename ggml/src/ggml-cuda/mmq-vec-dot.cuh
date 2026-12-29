@@ -23,16 +23,16 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
         static_assert(sram_padding == 0 || sram_stride % 4 == 0, "MMA float MMQ requires 16-byte aligned padded rows");
 #if defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
         constexpr data_layout input_layout = get_input_data_layout();
-        typedef tile<16,  8, pack_t, input_layout>        tile_A;
-        typedef tile<16,  8, pack_t, input_layout>        tile_B;
+        typedef tile<16,  8, pack_t, input_layout>        tile_x;
+        typedef tile<16,  8, pack_t, input_layout>        tile_y;
         typedef tile<16, 16, float,  DATA_LAYOUT_J_MAJOR> tile_C;
 #elif defined(VOLTA_MMA_AVAILABLE)
-        typedef tile<16,  4, pack_t, DATA_LAYOUT_I_MAJOR>          tile_A;
-        typedef tile<16,  4, pack_t, DATA_LAYOUT_I_MAJOR_MIRRORED> tile_B;
-        typedef tile<16, 16, float,  DATA_LAYOUT_I_MAJOR>          tile_C;
+        typedef tile<16,  4, pack_t, DATA_LAYOUT_I_MAJOR_MIRRORED_B> tile_x;
+        typedef tile<16,  4, pack_t, DATA_LAYOUT_I_MAJOR_MIRRORED>   tile_y;
+        typedef tile<16, 16, float,  DATA_LAYOUT_I_MAJOR>            tile_C;
 #else
-        typedef tile<16, 8, pack_t> tile_A;
-        typedef tile< 8, 8, pack_t> tile_B;
+        typedef tile<16, 8, pack_t> tile_x;
+        typedef tile< 8, 8, pack_t> tile_y;
         typedef tile<16, 8, float>  tile_C;
 #endif // defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
 
@@ -42,16 +42,16 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
         const int i0     = (threadIdx.y / ntx) * rows_per_warp;
         const int j_warp = (threadIdx.y % ntx) * tile_C::J;
 
-        tile_A A[ntx][MMQ_TILE_NE_K / tile_A::J];
+        tile_x X[ntx][MMQ_TILE_NE_K / tile_x::J];
 
 #pragma unroll
         for (int n = 0; n < ntx; ++n) {
 #pragma unroll
-            for (int k0 = 0; k0 < MMQ_TILE_NE_K; k0 += tile_A::J) {
+            for (int k0 = 0; k0 < MMQ_TILE_NE_K; k0 += tile_x::J) {
                 if constexpr (sram_padding == 0) {
-                    load_ldmatrix_swizzled<sram_stride>(A[n][k0 / tile_A::J], xf, (i0 + n*tile_A::I)*sram_stride + k0);
+                    load_ldmatrix_swizzled<sram_stride>(X[n][k0 / tile_x::J], xf, (i0 + n*tile_x::I)*sram_stride + k0);
                 } else {
-                    load_ldmatrix(A[n][k0 / tile_A::J], xf + (i0 + n*tile_A::I)*sram_stride + k0, sram_stride);
+                    load_ldmatrix(X[n][k0 / tile_x::J], xf + (i0 + n*tile_x::I)*sram_stride + k0, sram_stride);
                 }
             }
         }
@@ -62,17 +62,21 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
 #pragma unroll
         for (int j0 = 0; j0 < J; j0 += ntx*tile_C::J) {
 #pragma unroll
-            for (int k0 = 0; k0 < MMQ_TILE_NE_K; k0 += tile_B::J) {
-                tile_B B;
+            for (int k0 = 0; k0 < MMQ_TILE_NE_K; k0 += tile_y::J) {
+                tile_y Y;
                 if constexpr (sram_padding == 0) {
-                    load_ldmatrix_swizzled<sram_stride>(B, yf, (j0 + j_warp)*sram_stride + k0);
+                    load_ldmatrix_swizzled<sram_stride>(Y, yf, (j0 + j_warp)*sram_stride + k0);
                 } else {
-                    load_ldmatrix(B, yf + (j0 + j_warp)*sram_stride + k0, sram_stride);
+                    load_ldmatrix(Y, yf + (j0 + j_warp)*sram_stride + k0, sram_stride);
                 }
 
 #pragma unroll
                 for (int n = 0; n < ntx; ++n) {
-                    mma(C[j0/tile_C::J + n], A[n][k0 / tile_A::J], B);
+#ifdef VOLTA_MMA_AVAILABLE
+                    mma(C[j0/tile_C::J + n], Y, X[n][k0 / tile_x::J]);
+#else
+                    mma(C[j0/tile_C::J + n], X[n][k0 / tile_x::J], Y);
+#endif // VOLTA_MMA_AVAILABLE
                 }
             }
         }
