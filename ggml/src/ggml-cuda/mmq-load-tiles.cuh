@@ -14,11 +14,11 @@ static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_f32(
         const int kbx0, const int i_max, const int stride) {
     using block_t = std::conditional_t<type == GGML_TYPE_F32, block_f32_mmq,
                     std::conditional_t<type == GGML_TYPE_F16, block_f16_mmq, block_bf16_mmq>>;
-    constexpr int sram_padding = ggml_cuda_mmq_get_sram_padding(type, J, fallback, GGML_PREC_UNDEFINED);
-    constexpr int sram_stride  = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_UNDEFINED);
+    constexpr int sram_padding = ggml_cuda_mmq_get_sram_padding(type, J, fallback, GGML_PREC_F32);
+    constexpr int sram_stride  = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_F32);
     constexpr int warp_size    = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps       = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_UNDEFINED) / warp_size;
-    constexpr int I            = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_UNDEFINED);
+    constexpr int nwarps       = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_F32) / warp_size;
+    constexpr int I            = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_F32);
 
     const block_t * x0 = (const block_t *) x + kbx0;
 

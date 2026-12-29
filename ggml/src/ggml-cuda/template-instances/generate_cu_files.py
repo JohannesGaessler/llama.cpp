@@ -128,7 +128,7 @@ for type_k in TYPES_KV_MMA:
 
 for type in TYPES_MMQ:
     with open(f"mmq-instance-{get_short_name(type)}.cu", "w") as f:
-        prec_src1 = "GGML_PREC_UNDEFINED" if type in TYPES_MMQ_FLOAT else "GGML_PREC_Q8"
+        prec_src1 = "GGML_PREC_F32" if type in TYPES_MMQ_FLOAT else "GGML_PREC_Q8"
         f.write(SOURCE_MMQ.format(type=type, prec_src1=prec_src1))
         if type in TYPES_MMQ_W4A4:
             f.write(SOURCE_MMQ_W4A4.format(type=type))

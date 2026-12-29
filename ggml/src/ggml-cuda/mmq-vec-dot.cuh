@@ -13,13 +13,13 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
     GGML_UNUSED(k00);
     using pack_t = std::conditional_t<type == GGML_TYPE_F32, float,
                    std::conditional_t<type == GGML_TYPE_F16, half2, nv_bfloat162>>;
-    constexpr int sram_padding = ggml_cuda_mmq_get_sram_padding(type, J, fallback, GGML_PREC_UNDEFINED);
-    constexpr int sram_stride  = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_UNDEFINED);
+    constexpr int sram_padding = ggml_cuda_mmq_get_sram_padding(type, J, fallback, GGML_PREC_F32);
+    constexpr int sram_stride  = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_F32);
 
     const pack_t * xf = (const pack_t *) x;
     const pack_t * yf = (const pack_t *) y;
 
-    if constexpr (ggml_cuda_mmq_get_config(type, J, fallback, GGML_PREC_UNDEFINED).use_mma()) {
+    if constexpr (ggml_cuda_mmq_get_config(type, J, fallback, GGML_PREC_F32).use_mma()) {
         static_assert(sram_padding == 0 || sram_stride % 4 == 0, "MMA float MMQ requires 16-byte aligned padded rows");
 #if defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
         constexpr data_layout input_layout = get_input_data_layout();
@@ -36,7 +36,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
         typedef tile<16, 8, float>  tile_C;
 #endif // defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
 
-        constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, GGML_PREC_UNDEFINED);
+        constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, GGML_PREC_F32);
         constexpr int ntx           = rows_per_warp / tile_C::I; // Number of x minitiles per warp.
 
         const int i0     = (threadIdx.y / ntx) * rows_per_warp;
@@ -78,8 +78,8 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
         }
     } else {
         constexpr int warp_size = ggml_cuda_get_physical_warp_size();
-        constexpr int nwarps    = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_UNDEFINED) / warp_size;
-        constexpr int I         = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_UNDEFINED);
+        constexpr int nwarps    = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_F32) / warp_size;
+        constexpr int I         = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_F32);
         constexpr int cpy_bytes = sram_padding % 4 == 0 ? 16 : 4;
         constexpr int cpy_ne    = cpy_bytes / sizeof(pack_t);
 
