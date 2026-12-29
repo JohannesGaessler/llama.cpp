@@ -38,6 +38,8 @@ static __global__ void copy_mmq_float(
             src_base = row * s02;
         } else if (ids_src1) {
             src_base = (int64_t) ids_src1[row] * s01;
+        } else if (ne01_fd.z == (uint32_t) n_rows_valid && ne02_fd.z == 1) {
+            src_base = row * s01;
         } else {
             const uint2 d1 = fast_div_modulo((uint32_t) row, ne01_fd);
             const uint2 d2 = fast_div_modulo(d1.x, ne02_fd);
@@ -110,7 +112,7 @@ static void copy_mmq_float_cuda_typed(
         const int64_t ne00_padded, const int64_t ne01, const int64_t ne02,
         const int64_t n_rows_valid, const int64_t n_rows_total, cudaStream_t stream) {
     GGML_ASSERT(ne00_padded % 4 == 0);
-    constexpr int block_size = 256;
+    constexpr int block_size = 128;
     const dim3 block_dims(block_size, 1, 1);
     const dim3 block_nums(n_rows_total, (ne00_padded / 4 + block_size - 1) / block_size, 1);
     const uint3 ne01_fd = init_fastdiv_values(ne01);
@@ -525,8 +527,10 @@ void ggml_cuda_mul_mat_q(
             const int64_t s13 = src1->nb[3] / ts_src1;
 
             constexpr size_t block_bytes = sizeof(block_f32_mmq);
-            const int k_vram             = src0->type == GGML_TYPE_F32 ? MMQ_ITER_K_F32 : MMQ_ITER_K_F16;
-            GGML_ASSERT(ne00 % k_vram == 0);
+            const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(src0->type, J_best, fallback, cc, prec_src1);
+            const int k_vram             = config.K_vram;
+            const int min_k              = src0->type == GGML_TYPE_F32 ? MMQ_ITER_K_F32 : MMQ_ITER_K_F16;
+            GGML_ASSERT(ne00 % min_k == 0);
             GGML_ASSERT(uintptr_t(src0->data) % 16 == 0);
             GGML_ASSERT(src0->nb[1] % block_bytes == 0);
             GGML_ASSERT(src0->nb[2] % block_bytes == 0);
@@ -554,14 +558,15 @@ void ggml_cuda_mul_mat_q(
             } else {
                 const int64_t ne10_padded_f = GGML_PAD(ne10, k_vram);
                 const int64_t n_rows_valid  = ne13 * ne12 * ne11;
-                const int64_t n_rows_total  = n_rows_valid + J_best - 1;
+                const int64_t n_rows_pad    = (J_best - (ne11 % J_best)) % J_best;
+                const int64_t n_rows_total  = n_rows_valid + n_rows_pad;
                 src1_float_tmp.alloc(n_rows_total * ne10_padded_f * ts_src0);
                 copy_mmq_float_cuda(src1->data, src1->type, nullptr, src1_float_tmp.get(), src0->type,
                     ne10, s11, s12, s13, ne10_padded_f, ne11, ne12, n_rows_valid, n_rows_total, stream);
                 CUDA_CHECK(cudaGetLastError());
 
                 y_ptr = (const int *) src1_float_tmp.get();
-                y_s11 = (ne10_padded_f / k_vram) * MMQ_TILE_NE_K;
+                y_s11 = (ne10_padded_f * ts_src0) / sizeof(int);
                 y_s12 = ne11 * y_s11;
                 y_s13 = ne12 * y_s12;
             }
@@ -657,8 +662,10 @@ void ggml_cuda_mul_mat_q(
         const int64_t s13 = src1->nb[3] / ts_src1;
 
         constexpr size_t block_bytes = sizeof(block_f32_mmq);
-        const int k_vram             = src0->type == GGML_TYPE_F32 ? MMQ_ITER_K_F32 : MMQ_ITER_K_F16;
-        GGML_ASSERT(ne00 % k_vram == 0);
+        const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(src0->type, J_best, fallback, cc, prec_src1);
+        const int k_vram             = config.K_vram;
+        const int min_k              = src0->type == GGML_TYPE_F32 ? MMQ_ITER_K_F32 : MMQ_ITER_K_F16;
+        GGML_ASSERT(ne00 % min_k == 0);
         GGML_ASSERT(uintptr_t(src0->data) % 16 == 0);
         GGML_ASSERT(src0->nb[1] % block_bytes == 0);
         GGML_ASSERT(src0->nb[2] % block_bytes == 0);
@@ -686,7 +693,7 @@ void ggml_cuda_mul_mat_q(
             ne00, ne01, ne_get_rows, x_s01, ne_get_rows, s1,
             ne02,    1, x_s02, 0, s2,
             ne03, ne13, x_s03, 0, s3,
-            ntj, J_best, fusion_device, (ne10_padded_f / k_vram) * MMQ_TILE_NE_K};
+            ntj, J_best, fusion_device, (int64_t) ((ne10_padded_f * ts_src0) / sizeof(int))};
 
         ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1);
         return;

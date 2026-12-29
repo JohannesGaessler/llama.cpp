@@ -29,30 +29,37 @@ template <ggml_type type, int J, bool fallback, ggml_prec prec_src1, ggml_type t
     // NVFP4 weight scale (per tensor, or of the expert of this tile), 1 without.
     const float scale = type == GGML_TYPE_NVFP4 && x_scale ? *x_scale : 1.0f;
 
-    constexpr int warp_size = ggml_cuda_get_physical_warp_size();
-    constexpr int nwarps    = ggml_cuda_mmq_get_nthreads(type, J, fallback, prec_src1) / warp_size;
-    constexpr int I         = ggml_cuda_mmq_get_I(type, J, fallback, prec_src1);
-    static_assert(I % warp_size == 0, "DP4A MMQ tile height must be a multiple of the physical warp size");
+    constexpr int  warp_size = ggml_cuda_get_physical_warp_size();
+    constexpr int  nthreads  = ggml_cuda_mmq_get_nthreads(type, J, fallback, prec_src1);
+    constexpr int  I         = ggml_cuda_mmq_get_I(type, J, fallback, prec_src1);
+    constexpr bool is_binary = ggml_cuda_mmq_get_sram_layout(type, J, fallback, prec_src1) == GGML_CUDA_MMQ_SRAM_LAYOUT_BINARY;
+    constexpr int  tn_i      = is_binary ? ggml_cuda_mmq_scalar_tn_i(I, J, nthreads, warp_size) : warp_size;
+    constexpr int  tn_j      = nthreads / tn_i;
+    static_assert(I % tn_i == 0, "DP4A MMQ tile height must be a multiple of tn_i");
+
+    const int tid = threadIdx.y * warp_size + threadIdx.x;
+    const int ti  = is_binary ? (tid % tn_i) : threadIdx.x;
+    const int tj  = is_binary ? (tid / tn_i) : threadIdx.y;
 
     const bool y_scale_used = type == GGML_TYPE_NVFP4 && y_scale != nullptr;
 
 #pragma unroll
-    for (int j0 = 0; j0 < J; j0 += nwarps) {
-        const int j = j0 + threadIdx.y;
+    for (int j0 = 0; j0 < J; j0 += tn_j) {
+        const int j = j0 + tj;
 
         if (j >= j_sup) {
             return;
         }
 
 #pragma unroll
-        for (int i0 = 0; i0 < I; i0 += warp_size) {
-            const int i = i0 + threadIdx.x;
+        for (int i0 = 0; i0 < I; i0 += tn_i) {
+            const int i = i0 + ti;
 
             if (fallback && i > i_max) {
                 continue;
             }
 
-            float value = sum[(j0/nwarps) * (I/warp_size) + i0/warp_size];
+            float value = sum[(j0/tn_j) * (I/tn_i) + i0/tn_i];
             if constexpr (type == GGML_TYPE_NVFP4) {
                 if (y_scale_used) {
                     value *= y_scale[j];
@@ -83,11 +90,18 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back_mma(
 #endif // defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
     static_assert(!has_fusion || tile_C::I == 2*GGML_CUDA_MMQ_FUSION_ROWS, "each C tile must hold one chunk of up rows and one of gate rows");
 
+    constexpr int warp_size     = ggml_cuda_get_physical_warp_size();
+    constexpr int nwarps        = ggml_cuda_mmq_get_nthreads(type, J, fallback, prec_src1) / warp_size;
+    constexpr int I             = ggml_cuda_mmq_get_I(type, J, fallback, prec_src1);
     constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, prec_src1);
     static_assert(rows_per_warp >= tile_C::I && rows_per_warp % tile_C::I == 0, "bad rows_per_warp");
-    constexpr int ntx           = rows_per_warp/tile_C::I; // Number of x minitiles per warp.
+    constexpr int ntx           = rows_per_warp / tile_C::I; // Number of x minitiles per warp.
+    constexpr int nwarps_i      = I / rows_per_warp;
+    constexpr int nwarps_j      = nwarps / nwarps_i;
+    static_assert(I % rows_per_warp == 0 && nwarps % nwarps_i == 0 && nwarps_j >= 1, "bad warp grid");
+    static_assert(ggml_cuda_mmq_get_type(type, J, fallback, prec_src1) == GGML_TYPE_COUNT || J % (nwarps_j * tile_C::J) == 0, "J must be a multiple of nwarps_j * tile_C::J");
 
-    const int i0 = (threadIdx.y / ntx) * (ntx*tile_C::I);
+    const int i0 = (threadIdx.y / nwarps_j) * rows_per_warp;
 
     const bool y_scale_used = type == GGML_TYPE_NVFP4 && y_scale != nullptr;
 
@@ -97,12 +111,12 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back_mma(
     const float scale_gate = fused_nvfp4 && gate_scale ? *gate_scale : 1.0f;
 
 #pragma unroll
-    for (int j0 = 0; j0 < J; j0 += ntx*tile_C::J) {
+    for (int j0 = 0; j0 < J; j0 += nwarps_j*tile_C::J) {
 #pragma unroll
         for (int n = 0; n < ntx; ++n) {
 #pragma unroll
             for (int l = 0; l < (has_fusion ? tile_C::ne/2 : tile_C::ne); ++l) {
-                const int j = j0 + (threadIdx.y % ntx) * tile_C::J + tile_C::get_j(l);
+                const int j = j0 + (threadIdx.y % nwarps_j) * tile_C::J + tile_C::get_j(l);
 
                 if (j >= j_sup) {
                     continue;
@@ -114,8 +128,8 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back_mma(
                     continue;
                 }
 
+                const int sum_index = ((j0 / (nwarps_j*tile_C::J))*ntx + n)*tile_C::ne + l;
                 if (has_fusion) {
-                    const int sum_index = (j0/tile_C::J + n)*tile_C::ne + l;
                     float up   = sum[sum_index];
                     float gate = sum[sum_index + tile_C::ne/2];
                     if constexpr (type == GGML_TYPE_NVFP4) {
@@ -128,7 +142,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back_mma(
                     }
                     dst[ids_dst[j]*stride + i] = ggml_cuda_cast<dst_t>(ggml_cuda_op_glu_single(glu_op, gate, up, glu_limit));
                 } else {
-                    float value = sum[(j0/tile_C::J + n)*tile_C::ne + l];
+                    float value = sum[sum_index];
                     if constexpr (type == GGML_TYPE_NVFP4) {
                         if (y_scale_used) {
                             value *= y_scale[j];
@@ -234,9 +248,9 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back(
 template <ggml_type type>
 static constexpr __host__ __device__ int ggml_cuda_mmq_qk() {
     if constexpr (type == GGML_TYPE_F32) {
-        return MMQ_ITER_K_F32;
+        return MMQ_BLOCK_K_F32;
     } else if constexpr (type == GGML_TYPE_F16 || type == GGML_TYPE_BF16) {
-        return MMQ_ITER_K_F16;
+        return MMQ_BLOCK_K_F16;
     } else {
         return ggml_cuda_type_traits<type>::qk;
     }
@@ -356,12 +370,15 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
     GGML_UNUSED_VARS(x_gate, ncols_y);
 
     constexpr int                     warp_size       = ggml_cuda_get_physical_warp_size();
-    constexpr int                     nwarps          = ggml_cuda_mmq_get_nthreads(type, J, fallback, prec_src1) / warp_size;
+    constexpr int                     nthreads        = ggml_cuda_mmq_get_nthreads(type, J, fallback, prec_src1);
+    constexpr int                     nwarps          = nthreads / warp_size;
     constexpr int                     I               = ggml_cuda_mmq_get_I(type, J, fallback, prec_src1);
+    constexpr int                     tile_ne_k       = ggml_cuda_mmq_get_tile_ne_k(type, J, fallback, prec_src1);
     constexpr int                     sram_padding    = ggml_cuda_mmq_get_sram_padding(type, J, fallback, prec_src1);
     constexpr int                     sram_stride     = ggml_cuda_mmq_get_sram_stride(type, J, fallback, prec_src1);
     constexpr ggml_cuda_mmq_vec_dot_t vec_dot         = ggml_cuda_mmq_get_vec_dot<type, J, fallback, prec_src1>();
     constexpr int                     blocks_per_iter = ggml_cuda_mmq_get_K_vram(type, J, fallback, prec_src1) / ggml_cuda_mmq_qk<type>();
+    constexpr int                     block_ints      = sizeof(block_f32_mmq) / sizeof(int);
 
     extern __shared__ int data_mul_mat_q[];
     int * tile_y = data_mul_mat_q + J;
@@ -371,26 +388,48 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
 
     constexpr int cpy_bytes      = sram_padding % 4 == 0 ? 16 : 4;
     constexpr int ints_per_cpy   = cpy_bytes / sizeof(int);
-    constexpr int chunks_per_row = MMQ_TILE_NE_K / ints_per_cpy;
-    constexpr int rows_per_warp  = warp_size / chunks_per_row;
+    constexpr int chunks_per_row = tile_ne_k / ints_per_cpy;
+    constexpr int total_y_chunks = J * chunks_per_row;
 
-    static_assert(MMQ_TILE_NE_K % ints_per_cpy == 0, "float MMQ tile row must be a multiple of cpy_bytes");
-    static_assert(warp_size % chunks_per_row == 0, "float MMQ assumes warp_size is a multiple of chunks_per_row");
+    static_assert(tile_ne_k % ints_per_cpy == 0, "float MMQ tile row must be a multiple of cpy_bytes");
 
-    const int k_y    = threadIdx.x % chunks_per_row;
-    const int j_warp = threadIdx.y * rows_per_warp + threadIdx.x / chunks_per_row;
+    const int tid = threadIdx.y * warp_size + threadIdx.x;
 
-    for (int kb0 = kb0_start; kb0 < kb0_stop; kb0 += blocks_per_iter) {
-        ggml_cuda_mmq_load_tiles_f32<type, J, fallback>(x, tile_x, offset_x + kb0, tile_x_i_max, stride_row_x);
-        {
-            const int * by0 = y + kb0 * MMQ_TILE_NE_K;
+    auto load_tile_y = [&](const int kb0) {
+        const int * by0 = y + kb0 * block_ints;
+        if constexpr (warp_size % chunks_per_row == 0) {
+            constexpr int rows_per_warp = warp_size / chunks_per_row;
+            constexpr int row_step      = nwarps * rows_per_warp;
+            constexpr int n_iters       = J / row_step;
+            const int k_y    = threadIdx.x % chunks_per_row;
+            const int j_warp = threadIdx.y * rows_per_warp + threadIdx.x / chunks_per_row;
+            if constexpr (J % row_step == 0 && n_iters <= 4 && cpy_bytes == 16) {
+                alignas(16) int buf[n_iters][4];
 #pragma unroll
-            for (int j0 = 0; j0 < J; j0 += nwarps * rows_per_warp) {
-                const int j = j0 + j_warp;
-                if (j0 + nwarps * rows_per_warp > J && j >= J) {
-                    break;
+                for (int it = 0; it < n_iters; ++it) {
+                    const int j = it * row_step + j_warp;
+                    ggml_cuda_memcpy_1<16>(buf[it], by0 + j*stride_col_y + k_y*4);
                 }
-
+#pragma unroll
+                for (int it = 0; it < n_iters; ++it) {
+                    const int      j      = it * row_step + j_warp;
+                    const uint32_t offset = j * sram_stride + k_y * 4;
+                    if constexpr (sram_padding == 0) {
+                        ggml_cuda_memcpy_1<16>(tile_y + ggml_cuda_mma::swizzle<sram_stride, int>(offset, j), buf[it]);
+                    } else {
+                        ggml_cuda_memcpy_1<16>(tile_y + offset, buf[it]);
+                    }
+                }
+                return;
+            }
+#pragma unroll
+            for (int j0 = 0; j0 < J; j0 += row_step) {
+                const int j = j0 + j_warp;
+                if constexpr (J % row_step != 0) {
+                    if (j >= J) {
+                        break;
+                    }
+                }
                 const uint32_t offset = j * sram_stride + k_y * ints_per_cpy;
                 const int    * y_src  = by0 + j*stride_col_y + k_y*ints_per_cpy;
                 if constexpr (sram_padding == 0) {
@@ -399,7 +438,40 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
                     ggml_cuda_memcpy_1<cpy_bytes>(tile_y + offset, y_src);
                 }
             }
+            return;
         }
+#pragma unroll
+        for (int c0 = 0; c0 < total_y_chunks; c0 += nthreads) {
+            const int c = c0 + tid;
+            if constexpr (total_y_chunks % nthreads != 0) {
+                if (c >= total_y_chunks) {
+                    break;
+                }
+            }
+            const int      j      = c / chunks_per_row;
+            const int      k_y    = c % chunks_per_row;
+            const uint32_t offset = j * sram_stride + k_y * ints_per_cpy;
+            const int    * y_src  = by0 + j*stride_col_y + k_y*ints_per_cpy;
+            if constexpr (sram_padding == 0) {
+                ggml_cuda_memcpy_1<cpy_bytes>(tile_y + ggml_cuda_mma::swizzle<sram_stride, int>(offset, j), y_src);
+            } else {
+                ggml_cuda_memcpy_1<cpy_bytes>(tile_y + offset, y_src);
+            }
+        }
+    };
+
+    for (int kb0 = kb0_start; kb0 < kb0_stop; kb0 += blocks_per_iter) {
+        if constexpr (MMQ_TILE_NE_K % tile_ne_k != 0) {
+            if (kb0 + blocks_per_iter > kb0_stop) {
+                const int kb_rem_ints = (kb0_stop - kb0) * block_ints;
+                ggml_cuda_mmq_load_tiles_f32<type, J, fallback, true>(x, tile_x, offset_x + kb0, tile_x_i_max, stride_row_x, kb_rem_ints);
+            } else {
+                ggml_cuda_mmq_load_tiles_f32<type, J, fallback, false>(x, tile_x, offset_x + kb0, tile_x_i_max, stride_row_x);
+            }
+        } else {
+            ggml_cuda_mmq_load_tiles_f32<type, J, fallback, false>(x, tile_x, offset_x + kb0, tile_x_i_max, stride_row_x);
+        }
+        load_tile_y(kb0);
 
         __syncthreads();
 
@@ -928,6 +1000,18 @@ static void launch_mul_mat_q_impl(ggml_backend_cuda_context & ctx, const mmq_arg
     const dim3 block_dims(warp_size, nwarps, 1);
 
     CUDA_SET_SHARED_MEMORY_LIMIT((mul_mat_q<type, J, fallback, prec_src1, has_fusion>), nbytes_shared);
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    if (cc >= GGML_CUDA_CC_VOLTA && config.sram_layout == GGML_CUDA_MMQ_SRAM_LAYOUT_BINARY &&
+            nbytes_shared * config.occupancy > 49152) {
+        static bool carveout_set[GGML_CUDA_MAX_DEVICES] = { false };
+        if (!carveout_set[id]) {
+            const int carveout = nbytes_shared * config.occupancy <= 65536 ? 50 : cudaSharedmemCarveoutMaxShared;
+            CUDA_CHECK(cudaFuncSetAttribute((mul_mat_q<type, J, fallback, prec_src1, has_fusion>),
+                cudaFuncAttributePreferredSharedMemoryCarveout, carveout));
+            carveout_set[id] = true;
+        }
+    }
+#endif // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 
     const int I_dst = has_fusion ? config.I/2 : config.I; // Rows of dst per tile, see mul_mat_q.
     const int nti   = (args.nrows_x + I_dst - 1) / I_dst;
