@@ -157,13 +157,21 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
                         }
                     }
                     const int c_j = j0 / (nwarps_j * tile_C::J);
+                    if constexpr (n_j >= 2) {
 #pragma unroll
-                    for (int n = 0; n < ntx; ++n) {
-                        mma(C[c_j*ntx + n], A_buf[k_cur][n], B_pair[b_cur][0]);
-                    }
+                        for (int n = 0; n < ntx; ++n) {
+                            mma(C[c_j*ntx + n],       A_buf[k_cur][n], B_pair[b_cur][0]);
+                            mma(C[(c_j + 1)*ntx + n], A_buf[k_cur][n], B_pair[b_cur][1]);
+                        }
+                    } else {
 #pragma unroll
-                    for (int n = 0; n < ntx; ++n) {
-                        mma(C[(c_j + 1)*ntx + n], A_buf[k_cur][n], B_pair[b_cur][1]);
+                        for (int n = 0; n < ntx; ++n) {
+                            mma(C[c_j*ntx + n], A_buf[k_cur][n], B_pair[b_cur][0]);
+                        }
+#pragma unroll
+                        for (int n = 0; n < ntx; ++n) {
+                            mma(C[(c_j + 1)*ntx + n], A_buf[k_cur][n], B_pair[b_cur][1]);
+                        }
                     }
                     b_cur = b_nxt;
                 }
@@ -181,6 +189,13 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
             const int b_lane_c  = ((threadIdx.x / 8) * 4) % 8;
             const uint32_t a_base = xf_s + uint32_t((i0 + a_lane_i) * sram_stride + a_lane_j) * sizeof(pack_t);
             const uint32_t b_base = yf_s + uint32_t((j_warp + b_lane_i) * sram_stride + b_lane_c) * sizeof(pack_t);
+#elif defined(VOLTA_MMA_AVAILABLE)
+            const int a_row0 = i0 + tile_A::get_i(0);
+            const int b_row0 = j_warp + tile_B::get_i(0);
+            const uint32_t a_swiz = ((a_row0 & 3) | ((a_row0 & 8) >> 1)) << 2;
+            const uint32_t b_swiz = ((b_row0 & 3) | ((b_row0 & 8) >> 1)) << 2;
+            const pack_t * xf_row0 = xf + a_row0 * sram_stride;
+            const pack_t * yf_row0 = yf + b_row0 * sram_stride;
 #endif
             auto load_A_one = [&](tile_A & A_dst, const int n, const int k0_a) {
 #if !defined(AMD_MFMA_AVAILABLE) && !defined(AMD_WMMA_AVAILABLE) && !defined(VOLTA_MMA_AVAILABLE) && defined(TURING_MMA_AVAILABLE) && CUDART_VERSION >= 11000
@@ -198,9 +213,13 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
 #else
                 if constexpr (sram_padding == 0) {
 #if defined(VOLTA_MMA_AVAILABLE)
-                    const int row = i0 + n*tile_A::I + A_dst.get_i(0);
-                    const uint32_t offset = row * sram_stride + k0_a;
-                    ggml_cuda_memcpy_1<4*sizeof(pack_t)>(A_dst.x, xf + ggml_cuda_mmq_swizzle<sram_stride, pack_t>(offset, row));
+                    if constexpr (sram_stride * sizeof(pack_t) % 128 == 0) {
+                        ggml_cuda_memcpy_1<4*sizeof(pack_t)>(A_dst.x, xf_row0 + n*tile_A::I*sram_stride + (uint32_t(k0_a) ^ a_swiz));
+                    } else {
+                        const int row = a_row0 + n*tile_A::I;
+                        const uint32_t offset = row * sram_stride + k0_a;
+                        ggml_cuda_memcpy_1<4*sizeof(pack_t)>(A_dst.x, xf + ggml_cuda_mmq_swizzle<sram_stride, pack_t>(offset, row));
+                    }
 #else
                     load_ldmatrix_swizzled<sram_stride>(A_dst, xf, (i0 + n*tile_A::I)*sram_stride + k0_a);
 #endif // defined(VOLTA_MMA_AVAILABLE)
@@ -231,9 +250,13 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
 #else
                 if constexpr (sram_padding == 0) {
 #if defined(VOLTA_MMA_AVAILABLE)
-                    const int row = j0_b + j_warp + B_dst.get_i(0);
-                    const uint32_t offset = row * sram_stride + k0_b;
-                    ggml_cuda_memcpy_1<4*sizeof(pack_t)>(B_dst.x, yf + ggml_cuda_mmq_swizzle<sram_stride, pack_t>(offset, row));
+                    if constexpr (sram_stride * sizeof(pack_t) % 128 == 0) {
+                        ggml_cuda_memcpy_1<4*sizeof(pack_t)>(B_dst.x, yf_row0 + j0_b*sram_stride + (uint32_t(k0_b) ^ b_swiz));
+                    } else {
+                        const int row = b_row0 + j0_b;
+                        const uint32_t offset = row * sram_stride + k0_b;
+                        ggml_cuda_memcpy_1<4*sizeof(pack_t)>(B_dst.x, yf + ggml_cuda_mmq_swizzle<sram_stride, pack_t>(offset, row));
+                    }
 #else
                     load_ldmatrix_swizzled<sram_stride>(B_dst, yf, (j0_b + j_warp)*sram_stride + k0_b);
 #endif // defined(VOLTA_MMA_AVAILABLE)
