@@ -397,8 +397,8 @@ void mul_mat_q_case(ggml_backend_cuda_context & ctx, const mmq_args & args, cuda
     template void mul_mat_q_case<type, prec_src1>(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream)
 
 extern DECL_MMQ_CASE(GGML_TYPE_F32,     GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_F16,     GGML_PREC_F32);
-extern DECL_MMQ_CASE(GGML_TYPE_BF16,    GGML_PREC_F32);
+extern DECL_MMQ_CASE(GGML_TYPE_F16,     GGML_PREC_F16);
+extern DECL_MMQ_CASE(GGML_TYPE_BF16,    GGML_PREC_BF16);
 
 extern DECL_MMQ_CASE(GGML_TYPE_Q1_0,    GGML_PREC_Q8);
 extern DECL_MMQ_CASE(GGML_TYPE_Q2_0,    GGML_PREC_Q8);

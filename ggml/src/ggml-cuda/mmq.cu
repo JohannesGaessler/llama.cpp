@@ -88,10 +88,10 @@ static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, con
             mul_mat_q_case<GGML_TYPE_F32, GGML_PREC_F32>(ctx, args, stream);
             break;
         case GGML_TYPE_F16:
-            mul_mat_q_case<GGML_TYPE_F16, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_F16, GGML_PREC_F16>(ctx, args, stream);
             break;
         case GGML_TYPE_BF16:
-            mul_mat_q_case<GGML_TYPE_BF16, GGML_PREC_F32>(ctx, args, stream);
+            mul_mat_q_case<GGML_TYPE_BF16, GGML_PREC_BF16>(ctx, args, stream);
             break;
         case GGML_TYPE_Q1_0:
             mul_mat_q_case<GGML_TYPE_Q1_0, GGML_PREC_Q8>(ctx, args, stream);
@@ -218,8 +218,14 @@ bool ggml_cuda_mmq_prec_src1_supported(const ggml_prec prec_requested) {
 // src1 is quantized to Q8_1 unless the FP4 types can use 4-bit activations, in which case they
 // default to the native W4A4 instructions on Blackwell.
 ggml_prec ggml_cuda_mmq_get_prec_src1(const ggml_type type, const ggml_prec prec_requested, const int cc) {
-    if (type == GGML_TYPE_F32 || type == GGML_TYPE_F16 || type == GGML_TYPE_BF16) {
+    if (type == GGML_TYPE_F32) {
         return GGML_PREC_F32;
+    }
+    if (type == GGML_TYPE_F16) {
+        return GGML_PREC_F16;
+    }
+    if (type == GGML_TYPE_BF16) {
+        return GGML_PREC_BF16;
     }
     GGML_ASSERT(ggml_cuda_mmq_prec_src1_supported(prec_requested));
     const ggml_prec prec = ggml_cuda_mmq_get_prec(prec_requested);
