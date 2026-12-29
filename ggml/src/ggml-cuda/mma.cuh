@@ -179,7 +179,7 @@ namespace ggml_cuda_mma {
 
         static __device__ __forceinline__ int get_j(const int l) {
             if constexpr (I == 16 && J == 16) {
-                return ((threadIdx.x << 1) & 8) + (threadIdx.x & 2) + (l & (4 + 1));
+                return ((threadIdx.x & 4) * 2) + (threadIdx.x & 2) + (l & (4 + 1));
             } else if constexpr (I == 32 && J == 8) {
                 return (threadIdx.x & 2) + (l & (4 + 1));
             } else {
@@ -646,7 +646,7 @@ namespace ggml_cuda_mma {
 
         static __device__ __forceinline__ int get_i(const int /*l*/) {
             if constexpr (I == 16 && J == 4) {
-                return ((threadIdx.x << 1) & 8) + ((threadIdx.x / 16) * 4) + (threadIdx.x % 4);
+                return ((threadIdx.x & 4) * 2) + ((threadIdx.x / 16) * 4) + (threadIdx.x % 4);
             } else {
                 NO_DEVICE_CODE;
                 return -1;
