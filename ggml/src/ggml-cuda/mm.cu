@@ -519,7 +519,12 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
 
     if ((src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16 || src0->type == GGML_TYPE_BF16) &&
             !(src0->type == GGML_TYPE_F16 && src1->type == GGML_TYPE_BF16) &&
-            !(src0->type == GGML_TYPE_BF16 && src1->type == GGML_TYPE_F16)) {
+            !(src0->type == GGML_TYPE_BF16 && src1->type == GGML_TYPE_F16) &&
+            ne00 % (src0->type == GGML_TYPE_F32 ? 32 : 64) == 0 &&
+            nb00 == ggml_type_size(src0->type) && nb10 == ggml_type_size(src1->type) && nb0 == ggml_type_size(dst->type) &&
+            uintptr_t(src0->data) % 16 == 0 &&
+            src0->nb[1] % 32 == 0 && src0->nb[2] % 32 == 0 && src0->nb[3] % 32 == 0 &&
+            ggml_cuda_info().devices[ctx.device].smpbo >= 48 * 1024) {
         ggml_cuda_mul_mat_q(ctx, src0, src1, nullptr, dst, scale_fold ? &fusion : nullptr);
         return scale_fold;
     }
