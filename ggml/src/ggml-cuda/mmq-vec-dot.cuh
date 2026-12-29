@@ -359,40 +359,61 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
             }
         };
 
+        const pack_t * xf_base = xf + ti * sram_stride;
+        const pack_t * yf_base = yf + tj * sram_stride;
+        constexpr bool dbl_buf_y = type != GGML_TYPE_F32;
+
+        auto load_x = [&](pack_t * dst, const int i0, const int k0) {
+            if constexpr (sram_padding == 0) {
+                const int i = i0 + ti;
+                ggml_cuda_memcpy_1<cpy_bytes>(dst, xf + ggml_cuda_mmq_swizzle<sram_stride, pack_t>(i * sram_stride + k0, i));
+            } else {
+                ggml_cuda_memcpy_1<cpy_bytes>(dst, xf_base + i0 * sram_stride + k0);
+            }
+        };
+        auto load_y = [&](pack_t * dst, const int j0, const int k0) {
+            if constexpr (sram_padding == 0) {
+                const int j = j0 + tj;
+                ggml_cuda_memcpy_1<cpy_bytes>(dst, yf + ggml_cuda_mmq_swizzle<sram_stride, pack_t>(j * sram_stride + k0, j));
+            } else {
+                ggml_cuda_memcpy_1<cpy_bytes>(dst, yf_base + j0 * sram_stride + k0);
+            }
+        };
+
 #pragma unroll 4
         for (int k0 = 0; k0 < tile_ne_k; k0 += cpy_ne) {
             if constexpr (preconvert_f2) {
+                alignas(cpy_bytes) pack_t y_raw[2][cpy_ne];
+                if constexpr (dbl_buf_y) {
+                    load_y(y_raw[0], 0, k0);
+                }
+
                 float2 x_f[I / tn_i][cpy_ne];
 #pragma unroll
                 for (int i0 = 0; i0 < I; i0 += tn_i) {
-                    const int i = i0 + ti;
                     alignas(cpy_bytes) pack_t tmp[cpy_ne];
-                    const uint32_t offset = i * sram_stride + k0;
-                    if constexpr (sram_padding == 0) {
-                        ggml_cuda_memcpy_1<cpy_bytes>(tmp, xf + ggml_cuda_mmq_swizzle<sram_stride, pack_t>(offset, i));
-                    } else {
-                        ggml_cuda_memcpy_1<cpy_bytes>(tmp, xf + offset);
-                    }
+                    load_x(tmp, i0, k0);
 #pragma unroll
                     for (int l = 0; l < cpy_ne; ++l) {
                         x_f[i0 / tn_i][l] = to_float2(tmp[l]);
                     }
                 }
 
+                int y_cur = 0;
 #pragma unroll
                 for (int j0 = 0; j0 < J; j0 += tn_j) {
-                    const int j = j0 + tj;
-                    alignas(cpy_bytes) pack_t tmp_y[cpy_ne];
-                    const uint32_t offset = j * sram_stride + k0;
-                    if constexpr (sram_padding == 0) {
-                        ggml_cuda_memcpy_1<cpy_bytes>(tmp_y, yf + ggml_cuda_mmq_swizzle<sram_stride, pack_t>(offset, j));
+                    const int y_nxt = y_cur ^ 1;
+                    if constexpr (dbl_buf_y) {
+                        if (j0 + tn_j < J) {
+                            load_y(y_raw[y_nxt], j0 + tn_j, k0);
+                        }
                     } else {
-                        ggml_cuda_memcpy_1<cpy_bytes>(tmp_y, yf + offset);
+                        load_y(y_raw[0], j0, k0);
                     }
                     float2 y_f[cpy_ne];
 #pragma unroll
                     for (int l = 0; l < cpy_ne; ++l) {
-                        y_f[l] = to_float2(tmp_y[l]);
+                        y_f[l] = to_float2(y_raw[dbl_buf_y ? y_cur : 0][l]);
                     }
 
 #pragma unroll
@@ -403,29 +424,30 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
                             ggml_cuda_mad(*acc, x_f[i0 / tn_i][l], y_f[l]);
                         }
                     }
+                    y_cur = y_nxt;
                 }
             } else {
+                alignas(cpy_bytes) pack_t y_val[dbl_buf_y ? 2 : 1][cpy_ne];
+                if constexpr (dbl_buf_y) {
+                    load_y(y_val[0], 0, k0);
+                }
+
                 alignas(cpy_bytes) pack_t x_val[I / tn_i][cpy_ne];
 #pragma unroll
                 for (int i0 = 0; i0 < I; i0 += tn_i) {
-                    const int i = i0 + ti;
-                    const uint32_t offset = i * sram_stride + k0;
-                    if constexpr (sram_padding == 0) {
-                        ggml_cuda_memcpy_1<cpy_bytes>(x_val[i0 / tn_i], xf + ggml_cuda_mmq_swizzle<sram_stride, pack_t>(offset, i));
-                    } else {
-                        ggml_cuda_memcpy_1<cpy_bytes>(x_val[i0 / tn_i], xf + offset);
-                    }
+                    load_x(x_val[i0 / tn_i], i0, k0);
                 }
 
+                int y_cur = 0;
 #pragma unroll
                 for (int j0 = 0; j0 < J; j0 += tn_j) {
-                    const int j = j0 + tj;
-                    alignas(cpy_bytes) pack_t y_val[cpy_ne];
-                    const uint32_t offset = j * sram_stride + k0;
-                    if constexpr (sram_padding == 0) {
-                        ggml_cuda_memcpy_1<cpy_bytes>(y_val, yf + ggml_cuda_mmq_swizzle<sram_stride, pack_t>(offset, j));
+                    const int y_nxt = y_cur ^ 1;
+                    if constexpr (dbl_buf_y) {
+                        if (j0 + tn_j < J) {
+                            load_y(y_val[y_nxt], j0 + tn_j, k0);
+                        }
                     } else {
-                        ggml_cuda_memcpy_1<cpy_bytes>(y_val, yf + offset);
+                        load_y(y_val[0], j0, k0);
                     }
 
 #pragma unroll
@@ -433,9 +455,10 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_f(
                         float * acc = &sum[(j0 / tn_j) * (I / tn_i) + i0 / tn_i];
 #pragma unroll
                         for (int l = 0; l < cpy_ne; ++l) {
-                            ggml_cuda_mad(*acc, x_val[i0 / tn_i][l], y_val[l]);
+                            ggml_cuda_mad(*acc, x_val[i0 / tn_i][l], y_val[dbl_buf_y ? y_cur : 0][l]);
                         }
                     }
+                    y_cur = y_nxt;
                 }
             }
         }
