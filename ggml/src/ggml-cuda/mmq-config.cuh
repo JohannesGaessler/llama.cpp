@@ -217,8 +217,7 @@ static constexpr __host__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config(
             return ggml_cuda_mmq_get_config_cdna(type, J, fallback, GGML_PREC_F32);
         }
         if (GGML_CUDA_CC_IS_RDNA4(cc)) {
-            const ggml_prec prec_acc = type == GGML_TYPE_F16 ? GGML_PREC_F16 : (type == GGML_TYPE_BF16 ? GGML_PREC_BF16 : GGML_PREC_F32);
-            return ggml_cuda_mmq_get_config_rdna4(type, J, fallback, prec_acc);
+            return ggml_cuda_mmq_get_config_rdna4(type, J, fallback, GGML_PREC_F32);
         }
         if (GGML_CUDA_CC_IS_RDNA4_M(cc)) {
             return ggml_cuda_mmq_get_config_rdna3_5(type, J, fallback, GGML_PREC_F32);
@@ -245,8 +244,7 @@ static constexpr __host__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config(
         return ggml_cuda_mmq_get_config_ampere(type, J, fallback, prec_acc);
     }
     if (ggml_cuda_highest_compiled_arch(cc) >= GGML_CUDA_CC_VOLTA) {
-        const ggml_prec prec_acc = type == GGML_TYPE_F16 ? GGML_PREC_F16 : GGML_PREC_F32;
-        return ggml_cuda_mmq_get_config_volta(type, J, fallback, prec_acc);
+        return ggml_cuda_mmq_get_config_volta(type, J, fallback, GGML_PREC_F32);
     }
     if (ggml_cuda_highest_compiled_arch(cc) >= GGML_CUDA_CC_DP4A) {
         return ggml_cuda_mmq_get_config_pascal_dp4a(type, J, fallback, GGML_PREC_F32);
@@ -261,8 +259,7 @@ static constexpr __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config(ggml_t
 #elif defined(CDNA)
     return ggml_cuda_mmq_get_config_cdna(type, J, fallback, GGML_PREC_F32);
 #elif defined(RDNA4)
-    const ggml_prec prec_acc = type == GGML_TYPE_F16 ? GGML_PREC_F16 : (type == GGML_TYPE_BF16 ? GGML_PREC_BF16 : GGML_PREC_F32);
-    return ggml_cuda_mmq_get_config_rdna4(type, J, fallback, prec_acc);
+    return ggml_cuda_mmq_get_config_rdna4(type, J, fallback, GGML_PREC_F32);
 #elif defined(RDNA4_M)
     return ggml_cuda_mmq_get_config_rdna3_5(type, J, fallback, GGML_PREC_F32);
 #elif defined(RDNA3_5)
@@ -284,8 +281,7 @@ static constexpr __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config(ggml_t
     const ggml_prec prec_acc = type == GGML_TYPE_F16 ? GGML_PREC_F16 : GGML_PREC_F32;
     return ggml_cuda_mmq_get_config_ampere(type, J, fallback, prec_acc);
 #elif !defined(GGML_USE_HGGC) && !defined(GGML_USE_MUSA) && __CUDA_ARCH__ >= GGML_CUDA_CC_VOLTA
-    const ggml_prec prec_acc = type == GGML_TYPE_F16 ? GGML_PREC_F16 : GGML_PREC_F32;
-    return ggml_cuda_mmq_get_config_volta(type, J, fallback, prec_acc);
+    return ggml_cuda_mmq_get_config_volta(type, J, fallback, GGML_PREC_F32);
 #elif !defined(GGML_USE_HGGC) && !defined(GGML_USE_MUSA) && __CUDA_ARCH__ >= GGML_CUDA_CC_DP4A
     return ggml_cuda_mmq_get_config_pascal_dp4a(type, J, fallback, GGML_PREC_F32);
 #else
