@@ -182,6 +182,7 @@ struct ggml_cuda_mmq_config {
 #include "mmq-config-pascal-dp4a.cuh"
 #include "mmq-config-volta.cuh"
 #include "mmq-config-ampere.cuh"
+#include "mmq-config-ada.cuh"
 #include "mmq-config-blackwell.cuh"
 
 #ifdef GGML_USE_HIP
@@ -239,6 +240,10 @@ static constexpr __host__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config(
         const ggml_prec prec_acc = type == GGML_TYPE_F16 ? GGML_PREC_F16 : GGML_PREC_F32;
         return ggml_cuda_mmq_get_config_blackwell(type, J, fallback, prec_acc);
     }
+    if (ggml_cuda_highest_compiled_arch(cc) == GGML_CUDA_CC_ADA_LOVELACE) {
+        const ggml_prec prec_acc = type == GGML_TYPE_F16 ? GGML_PREC_F16 : GGML_PREC_F32;
+        return ggml_cuda_mmq_get_config_ada(type, J, fallback, prec_acc);
+    }
     if (ggml_cuda_highest_compiled_arch(cc) >= GGML_CUDA_CC_TURING) {
         const ggml_prec prec_acc = type == GGML_TYPE_F16 ? GGML_PREC_F16 : GGML_PREC_F32;
         return ggml_cuda_mmq_get_config_ampere(type, J, fallback, prec_acc);
@@ -277,6 +282,9 @@ static constexpr __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config(ggml_t
     }
     const ggml_prec prec_acc = type == GGML_TYPE_F16 ? GGML_PREC_F16 : GGML_PREC_F32;
     return ggml_cuda_mmq_get_config_blackwell(type, J, fallback, prec_acc);
+#elif !defined(GGML_USE_HGGC) && !defined(GGML_USE_MUSA) && __CUDA_ARCH__ == GGML_CUDA_CC_ADA_LOVELACE
+    const ggml_prec prec_acc = type == GGML_TYPE_F16 ? GGML_PREC_F16 : GGML_PREC_F32;
+    return ggml_cuda_mmq_get_config_ada(type, J, fallback, prec_acc);
 #elif defined(TURING_MMA_AVAILABLE)
     const ggml_prec prec_acc = type == GGML_TYPE_F16 ? GGML_PREC_F16 : GGML_PREC_F32;
     return ggml_cuda_mmq_get_config_ampere(type, J, fallback, prec_acc);

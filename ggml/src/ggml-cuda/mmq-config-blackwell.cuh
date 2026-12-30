@@ -81,6 +81,10 @@ static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_conf
     CASE(GGML_TYPE_NVFP4, GGML_PREC_F32, 256, 1, 128, 112, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_FP4, 4, MMQ_ITER_K_FP4, true, false, 0);
     CASE(GGML_TYPE_NVFP4, GGML_PREC_F32, 256, 1, 128, 128, 32, GGML_CUDA_MMQ_SRAM_LAYOUT_FP4, 4, MMQ_ITER_K_FP4, true, false, 0);
 
+    if (type == GGML_TYPE_F32 || type == GGML_TYPE_F16 || type == GGML_TYPE_BF16) {
+        return ggml_cuda_mmq_config(GGML_TYPE_COUNT, GGML_PREC_F32, 256, 1, 128, 64, 0, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, 4, 256, false, true);
+    }
+
     return ggml_cuda_mmq_get_config_ampere(type, J, fallback, prec_acc);
 }
 
