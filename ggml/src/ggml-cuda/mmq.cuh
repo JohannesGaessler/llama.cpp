@@ -1572,7 +1572,7 @@ static void mul_mat_q_switch_fusion(ggml_backend_cuda_context & ctx, const mmq_a
 
 template <ggml_type type, ggml_prec prec_src1>
 void mul_mat_q_case(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream) {
-    if (ggml_cuda_mmq_needs_fallback(args.nrows_x)) {
+    if (ggml_cuda_mmq_needs_fallback(args.type_x, args.nrows_x)) {
         constexpr bool fallback = true;
         mul_mat_q_switch_fusion<type, fallback, prec_src1>(ctx, args, stream);
     } else {

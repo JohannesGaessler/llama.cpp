@@ -269,7 +269,7 @@ void ggml_cuda_mul_mat_q(
     const int64_t s03 = src0->nb[3] / ts_src0;
     const int64_t s3  =  dst->nb[3] / ts_dst;
 
-    const bool fallback = ggml_cuda_mmq_needs_fallback(ne01);
+    const bool fallback = ggml_cuda_mmq_needs_fallback(src0->type, ne01);
 
     // With fusion dst can be the GLU output, not a MUL_MAT; the src1 precision requested by the fused MUL_MATs is in the fusion args.
     const ggml_prec prec_src1 = ggml_cuda_mmq_get_prec_src1(src0->type, fusion ? fusion->prec_src1 : ggml_prec_get_src(dst, 1), cc);
@@ -580,10 +580,121 @@ void ggml_cuda_mul_mat_q(
     ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1);
 }
 
-bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t n_experts) {
+bool ggml_cuda_should_use_mmq(const ggml_tensor * src0, int cc, int64_t ne11, int64_t n_experts, ggml_prec prec_acc) {
 #ifdef GGML_CUDA_FORCE_CUBLAS
     return false;
 #endif // GGML_CUDA_FORCE_CUBLAS
+
+    const enum ggml_type type = src0->type;
+
+    if (type == GGML_TYPE_F32 || type == GGML_TYPE_F16 || type == GGML_TYPE_BF16) {
+        constexpr size_t block_bytes = sizeof(block_f32_mmq);
+        const int k_vram             = type == GGML_TYPE_F32 ? MMQ_ITER_K_F32 : MMQ_ITER_K_F16;
+        if (src0->nb[0] != ggml_type_size(type) ||
+                src0->ne[0] % k_vram != 0 ||
+                reinterpret_cast<uintptr_t>(src0->data) % 16 != 0 ||
+                src0->nb[1] % block_bytes != 0 ||
+                src0->nb[2] % block_bytes != 0 ||
+                src0->nb[3] % block_bytes != 0) {
+            return false;
+        }
+
+        // MMQ tiles require at least 48 KiB per-block shared memory; fall back to BLAS otherwise.
+        {
+            const int    id    = ggml_cuda_get_device();
+            const size_t smpbo = ggml_cuda_info().devices[id].smpbo;
+            if (smpbo < 48 * 1024) {
+                return false;
+            }
+        }
+
+        const ggml_prec prec_src1    = ggml_cuda_mmq_get_prec_src1(type, GGML_PREC_UNDEFINED, cc);
+        const ggml_prec prec_acc_mmq = ggml_cuda_mmq_get_config(type, 8, false, cc, prec_src1, 0).prec_acc;
+        if ((prec_acc == GGML_PREC_F32  && prec_acc_mmq != GGML_PREC_F32) ||
+            (prec_acc == GGML_PREC_BF16 && prec_acc_mmq == GGML_PREC_F16)) {
+            return false;
+        }
+
+        if (GGML_CUDA_CC_IS_NVIDIA(cc)) {
+            if (n_experts > 0) {
+                switch (type) {
+                    case GGML_TYPE_F32:
+                    case GGML_TYPE_BF16:
+                        return !ampere_mma_available(cc) || ne11 > 128;
+                    case GGML_TYPE_F16:
+                        return (!volta_mma_available(cc) && !turing_mma_available(cc)) || ne11 > 128;
+                    default:
+                        GGML_ABORT("fatal error");
+                }
+            }
+
+            if (cc >= GGML_CUDA_CC_BLACKWELL) {
+                return type == GGML_TYPE_F32 && ne11 <= 64;
+            }
+            if (cc >= GGML_CUDA_CC_ADA_LOVELACE) {
+                return false;
+            }
+            if (cc >= GGML_CUDA_CC_AMPERE) {
+                return (type == GGML_TYPE_F32 || type == GGML_TYPE_BF16) && ne11 <= 128;
+            }
+            if (cc >= GGML_CUDA_CC_TURING) {
+                return type == GGML_TYPE_BF16 && ne11 <= 256;
+            }
+            if (cc >= GGML_CUDA_CC_VOLTA) {
+                if (type == GGML_TYPE_F16) {
+                    return ne11 <= 128;
+                }
+                if (type == GGML_TYPE_BF16) {
+                    return ne11 <= 256;
+                }
+                return false;
+            }
+            return ne11 <= (type == GGML_TYPE_BF16 ? 256 : 128);
+        }
+
+        if (GGML_CUDA_CC_IS_AMD(cc)) {
+            if (n_experts > 0) {
+                if (GGML_CUDA_CC_IS_CDNA(cc)) {
+                    if (GGML_CUDA_CC_IS_CDNA3(cc) && type == GGML_TYPE_BF16) {
+                        return true;
+                    }
+                    return ne11 > 128;
+                }
+                if (amd_wmma_available(cc)) {
+                    return type == GGML_TYPE_F32 || ne11 > 128;
+                }
+                if (GGML_CUDA_CC_IS_GCN(cc) && type == GGML_TYPE_BF16) {
+                    return ne11 <= 256;
+                }
+                return true;
+            }
+
+            if (GGML_CUDA_CC_IS_RDNA4(cc)) {
+                return type == GGML_TYPE_F32 || ne11 <= 32;
+            }
+            if (amd_wmma_available(cc)) {
+                if (type == GGML_TYPE_F32) {
+                    return true;
+                }
+                return ne11 <= (type == GGML_TYPE_BF16 ? 256 : 128);
+            }
+            if (GGML_CUDA_CC_IS_RDNA(cc)) {
+                return ne11 <= 128;
+            }
+            if (GGML_CUDA_CC_IS_CDNA(cc)) {
+                return ne11 <= (type == GGML_TYPE_F16 ? 128 : 64);
+            }
+            if (GGML_CUDA_CC_IS_GCN(cc)) {
+                if (type == GGML_TYPE_F16) {
+                    return ne11 <= 512;
+                }
+                return ne11 <= (type == GGML_TYPE_BF16 ? 32 : 16);
+            }
+            return false;
+        }
+
+        return false;
+    }
 
     bool mmq_supported;
 
